@@ -18,86 +18,102 @@
   <h2>สแกนออเดอร์เข้าคอมฯ</h2>
   <input id="workerUrl" placeholder="Worker URL" value="https://crossborder-pack-proxy.napat-crossborder.workers.dev" />
   <input id="apiKey" type="password" placeholder="PACK_API_KEY" />
-  <button onclick="saveCfg()" style="background:#334155">จำค่าเครื่องนี้</button>
+  <button id="saveCfgBtn" type="button" style="background:#334155">จำค่าเครื่องนี้</button>
 
   <input id="orderInput" placeholder="ยิงบาร์โค้ดออเดอร์ตรงนี้..." autofocus />
 
   <div class="row">
-    <button onclick="sendCmd('start')">เริ่มอัดบนคอมฯ</button>
-    <button class="stop-btn" onclick="sendCmd('stop')">หยุดและอัปโหลด</button>
+    <button id="startCmdBtn" type="button">เริ่มอัดบนคอมฯ</button>
+    <button id="stopCmdBtn" class="stop-btn" type="button">หยุดและอัปโหลด</button>
   </div>
 
   <div id="status">พร้อมสแกน</div>
 
   <script>
-    const el = id => document.getElementById(id);
+    (function () {
+      const el = (id) => document.getElementById(id);
 
-    window.onload = () => {
-      const savedUrl = localStorage.getItem('workerUrl');
-      const savedKey = localStorage.getItem('apiKey');
-      if (savedUrl) el('workerUrl').value = savedUrl;
-      if (savedKey) el('apiKey').value = savedKey;
-    };
-
-    function baseUrl() {
-      return String(el('workerUrl').value || '').trim().replace(/\/+$/, '');
-    }
-
-    function saveCfg() {
-      localStorage.setItem('workerUrl', baseUrl());
-      localStorage.setItem('apiKey', el('apiKey').value.trim());
-      el('status').textContent = 'จำค่าเครื่องนี้แล้ว';
-    }
-
-    async function queueOrder(order) {
-      const clean = String(order || '').trim();
-      if (!clean) return;
-      el('status').textContent = `กำลังส่งออเดอร์ ${clean}...`;
-      try {
-        const res = await fetch(`${baseUrl()}/scan-queue`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-API-Key': el('apiKey').value.trim(),
-          },
-          body: JSON.stringify({ order: clean }),
-        });
-        const json = await res.json().catch(() => ({}));
-        if (res.ok && json.ok) {
-          el('status').textContent = `ส่งออเดอร์สำเร็จ: ${clean}`;
-        } else {
-          el('status').textContent = `ส่งไม่สำเร็จ (${res.status})`;
-        }
-      } catch (err) {
-        el('status').textContent = `เชื่อมต่อไม่ได้: ${err.message}`;
+      function baseUrl() {
+        return String(el('workerUrl').value || '').trim().replace(/\/+$/, '');
       }
-    }
 
-    async function sendCmd(cmd) {
-      const order = el('orderInput').value.trim();
-      el('status').textContent = cmd === 'start' ? 'กำลังสั่งเริ่มอัด...' : 'กำลังสั่งหยุดและอัปโหลด...';
-      try {
-        const res = await fetch(`${baseUrl()}/scan-cmd`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-API-Key': el('apiKey').value.trim(),
-          },
-          body: JSON.stringify({ cmd, order }),
-        });
-        const json = await res.json().catch(() => ({}));
-        if (res.ok && json.ok) {
-          el('status').textContent = cmd === 'start' ? 'ส่งคำสั่งเริ่มอัดแล้ว' : 'ส่งคำสั่งหยุดและอัปโหลดแล้ว';
-        } else {
-          el('status').textContent = `สั่งงานไม่สำเร็จ (${res.status})`;
-        }
-      } catch (err) {
-        el('status').textContent = `เชื่อมต่อไม่ได้: ${err.message}`;
+      function saveCfg() {
+        localStorage.setItem('workerUrl', baseUrl());
+        localStorage.setItem('apiKey', el('apiKey').value.trim());
+        el('status').textContent = 'จำค่าเครื่องนี้แล้ว';
       }
-      el('orderInput').focus();
-    }
 
-    el('orderInput').addEventListener('keydown', async (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        const val = el('order
+      async function queueOrder(order) {
+        const clean = String(order || '').trim();
+        if (!clean) return;
+        el('status').textContent = 'กำลังส่งออเดอร์ ' + clean + '...';
+        try {
+          const res = await fetch(baseUrl() + '/scan-queue', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-API-Key': el('apiKey').value.trim(),
+            },
+            body: JSON.stringify({ order: clean }),
+          });
+          const json = await res.json().catch(() => ({}));
+          if (res.ok && json.ok) {
+            el('status').textContent = 'ส่งออเดอร์สำเร็จ: ' + clean;
+          } else {
+            el('status').textContent = 'ส่งไม่สำเร็จ (' + res.status + ')';
+          }
+        } catch (err) {
+          el('status').textContent = 'เชื่อมต่อไม่ได้: ' + err.message;
+        }
+      }
+
+      async function sendCmd(cmd) {
+        const order = el('orderInput').value.trim();
+        el('status').textContent = cmd === 'start' ? 'กำลังสั่งเริ่มอัด...' : 'กำลังสั่งหยุดและอัปโหลด...';
+        try {
+          const res = await fetch(baseUrl() + '/scan-cmd', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-API-Key': el('apiKey').value.trim(),
+            },
+            body: JSON.stringify({ cmd: cmd, order: order }),
+          });
+          const json = await res.json().catch(() => ({}));
+          if (res.ok && json.ok) {
+            el('status').textContent = cmd === 'start' ? 'ส่งคำสั่งเริ่มอัดแล้ว' : 'ส่งคำสั่งหยุดและอัปโหลดแล้ว';
+          } else {
+            el('status').textContent = 'สั่งงานไม่สำเร็จ (' + res.status + ')';
+          }
+        } catch (err) {
+          el('status').textContent = 'เชื่อมต่อไม่ได้: ' + err.message;
+        }
+        el('orderInput').focus();
+      }
+
+      window.sendCmd = sendCmd;
+
+      window.addEventListener('DOMContentLoaded', () => {
+        const savedUrl = localStorage.getItem('workerUrl');
+        const savedKey = localStorage.getItem('apiKey');
+        if (savedUrl) el('workerUrl').value = savedUrl;
+        if (savedKey) el('apiKey').value = savedKey;
+
+        el('saveCfgBtn').addEventListener('click', saveCfg);
+        el('startCmdBtn').addEventListener('click', () => sendCmd('start'));
+        el('stopCmdBtn').addEventListener('click', () => sendCmd('stop'));
+
+        el('orderInput').addEventListener('keydown', async (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            const val = el('orderInput').value.trim();
+            if (!val) return;
+            await queueOrder(val);
+            el('orderInput').select();
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
