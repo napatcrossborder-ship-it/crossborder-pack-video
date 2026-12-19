@@ -8,7 +8,9 @@
     body { font-family: Inter, system-ui, sans-serif; padding: 16px; background: #F3F5F4; color: #0F1A14; }
     input, button { width: 100%; padding: 14px; font-size: 16px; border-radius: 8px; box-sizing: border-box; margin-bottom: 10px; }
     input { border: 1px solid #cbd5e1; background: #fff; }
-    button { border: none; background: #16a34a; color: #fff; font-weight: 600; }
+    button { border: none; background: #16a34a; color: #fff; font-weight: 600; cursor: pointer; }
+    button.stop-btn { background: #dc2626; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     #status { padding: 12px; border-radius: 8px; background: #e2e8f0; font-size: 15px; }
   </style>
 </head>
@@ -19,47 +21,83 @@
   <button onclick="saveCfg()" style="background:#334155">จำค่าเครื่องนี้</button>
 
   <input id="orderInput" placeholder="ยิงบาร์โค้ดออเดอร์ตรงนี้..." autofocus />
+
+  <div class="row">
+    <button onclick="sendCmd('start')">เริ่มอัดบนคอมฯ</button>
+    <button class="stop-btn" onclick="sendCmd('stop')">หยุดและอัปโหลด</button>
+  </div>
+
   <div id="status">พร้อมสแกน</div>
 
   <script>
     const el = id => document.getElementById(id);
+
     window.onload = () => {
-      if (localStorage.getItem('workerUrl')) el('workerUrl').value = localStorage.getItem('workerUrl');
-      if (localStorage.getItem('apiKey')) el('apiKey').value = localStorage.getItem('apiKey');
-      el('orderInput').focus();
+      const savedUrl = localStorage.getItem('workerUrl');
+      const savedKey = localStorage.getItem('apiKey');
+      if (savedUrl) el('workerUrl').value = savedUrl;
+      if (savedKey) el('apiKey').value = savedKey;
     };
 
+    function baseUrl() {
+      return String(el('workerUrl').value || '').trim().replace(/\/+$/, '');
+    }
+
     function saveCfg() {
-      localStorage.setItem('workerUrl', el('workerUrl').value.trim());
+      localStorage.setItem('workerUrl', baseUrl());
       localStorage.setItem('apiKey', el('apiKey').value.trim());
-      el('status').textContent = 'บันทึกค่าเครื่องนี้แล้ว พร้อมสแกน';
+      el('status').textContent = 'จำค่าเครื่องนี้แล้ว';
+    }
+
+    async function queueOrder(order) {
+      const clean = String(order || '').trim();
+      if (!clean) return;
+      el('status').textContent = `กำลังส่งออเดอร์ ${clean}...`;
+      try {
+        const res = await fetch(`${baseUrl()}/scan-queue`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-API-Key': el('apiKey').value.trim(),
+          },
+          body: JSON.stringify({ order: clean }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (res.ok && json.ok) {
+          el('status').textContent = `ส่งออเดอร์สำเร็จ: ${clean}`;
+        } else {
+          el('status').textContent = `ส่งไม่สำเร็จ (${res.status})`;
+        }
+      } catch (err) {
+        el('status').textContent = `เชื่อมต่อไม่ได้: ${err.message}`;
+      }
+    }
+
+    async function sendCmd(cmd) {
+      const order = el('orderInput').value.trim();
+      el('status').textContent = cmd === 'start' ? 'กำลังสั่งเริ่มอัด...' : 'กำลังสั่งหยุดและอัปโหลด...';
+      try {
+        const res = await fetch(`${baseUrl()}/scan-cmd`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-API-Key': el('apiKey').value.trim(),
+          },
+          body: JSON.stringify({ cmd, order }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (res.ok && json.ok) {
+          el('status').textContent = cmd === 'start' ? 'ส่งคำสั่งเริ่มอัดแล้ว' : 'ส่งคำสั่งหยุดและอัปโหลดแล้ว';
+        } else {
+          el('status').textContent = `สั่งงานไม่สำเร็จ (${res.status})`;
+        }
+      } catch (err) {
+        el('status').textContent = `เชื่อมต่อไม่ได้: ${err.message}`;
+      }
       el('orderInput').focus();
     }
 
     el('orderInput').addEventListener('keydown', async (e) => {
-      if (e.key !== 'Enter') return;
-      const order = el('orderInput').value.trim();
-      if (!order) return;
-      el('orderInput').value = '';
-      el('status').textContent = 'กำลังส่ง ' + order + ' ...';
-      try {
-        const base = el('workerUrl').value.trim().replace(/\/+$/, '');
-        const res = await fetch(base + '/scan-queue', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            key: el('apiKey').value.trim(),
-            order
-          })
-        });
-        const json = await res.json();
-        if (!json.ok) throw new Error(json.error || 'ส่งไม่สำเร็จ');
-        el('status').textContent = 'ส่งเข้าคอมฯ สำเร็จ: ' + order;
-      } catch (err) {
-        el('status').textContent = 'ผิดพลาด: ' + err.message;
-      }
-      el('orderInput').focus();
-    });
-  </script>
-</body>
-</html>
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const val = el('order
