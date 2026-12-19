@@ -150,6 +150,51 @@ el('btnStop').onclick = async () => {
   }
 };
 loadCfg();
+let lastSeenScanTs = 0;
+
+function getWorkerBaseUrl() {
+  const raw =
+    document.getElementById('execUrl')?.value ||
+    localStorage.getItem('workerUrl') ||
+    localStorage.getItem('execUrl') ||
+    'https://crossborder-pack-proxy.napat-crossborder.workers.dev';
+  return String(raw).trim().replace(/\/+$/, '');
+}
+
+async function pollScanQueue() {
+  const base = getWorkerBaseUrl();
+  if (!base) return;
+  try {
+    const res = await fetch(`${base}/scan-poll?clear=1`, { method: 'GET' });
+    const json = await res.json();
+    const item = json && json.data;
+    if (!json.ok || !item || !item.order || item.ts === lastSeenScanTs) return;
+
+    lastSeenScanTs = item.ts;
+    const orderInput =
+      document.getElementById('orderInput') ||
+      document.getElementById('orderNo') ||
+      document.querySelector('input[placeholder*="ออเดอร์"]');
+
+    if (orderInput) {
+      orderInput.value = item.order;
+      orderInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    const statusEl = document.getElementById('status');
+    if (statusEl) {
+      statusEl.textContent = `รับเลขออเดอร์จากแฮนด์เฮลด์แล้ว: ${item.order}`;
+    }
+
+    // ถ้าอยากให้เริ่มอัดอัตโนมัติทันทีเมื่อรับออเดอร์ ให้เปิดคอมเมนต์ 2 บรรทัดล่าง
+    // const startBtn = document.getElementById('startBtn');
+    // if (startBtn && !startBtn.disabled) startBtn.click();
+  } catch (_) {
+    // ข้ามรอบที่เน็ตสะดุด
+  }
+}
+
+setInterval(pollScanQueue, 2000);
 </script>
 </body>
 </html>
