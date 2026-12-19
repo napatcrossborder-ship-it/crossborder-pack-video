@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pack Video · CrossBorder</title>
+  <style>
+    :root { --bg: #F3F5F4; --fg: #0F1A14; --card: #FFFFFF; --border: #D9E0DC; --accent: #15803D; --warn: #B91C1C; }
+    * { box-sizing: border-box; font-family: Inter, system-ui, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--fg); padding: 20px; }
+    .wrap { max-width: 780px; margin: 0 auto; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+    input, select, button { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); font-size: 14px; }
+    input, select { flex: 1; min-width: 180px; background: #fff; color: var(--fg); }
+    button { background: var(--accent); color: #fff; border: none; font-weight: 600; cursor: pointer; }
+    button.sec { background: #334155; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    video { width: 100%; max-height: 420px; background: #0F1A14; border-radius: 10px; display: block; }
+    .status { margin-top: 10px; font-size: 13px; padding: 10px 12px; border-radius: 8px; background: var(--bg); }
+    .err { color: var(--warn); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h2>บันทึกวิดีโอแพ็คสินค้า</h2>
+    <div class="row">
+      <input id="execUrl" placeholder="Apps Script /exec URL" />
+      <input id="apiKey" type="password" placeholder="PACK_API_KEY" />
+      <button class="sec" id="saveCfg">จำค่าเครื่องนี้</button>
+    </div>
+    <div class="row">
+      <input id="orderNo" placeholder="ยิงหรือกรอกเลขออเดอร์ (เช่น 297579...)" />
+      <select id="camSelect"><option value="">กล้องเริ่มต้น</option></select>
+      <button class="sec" id="btnCam">ทดสอบกล้อง</button>
+    </div>
+    <video id="preview" autoplay playsinline muted></video>
+    <div class="row" style="margin-top:12px;">
+      <button id="btnRec">เริ่มอัด</button>
+      <button class="sec" id="btnStop" disabled>หยุดและอัปโหลด</button>
+    </div>
+    <div class="status" id="status">พร้อมใช้งาน</div>
+  </div>
+
+<script>
+const CFG_KEY = 'cb_pack_video_cfg_v1';
+const el = id => document.getElementById(id);
+let stream = null, recorder = null, chunks = [], recStart = 0;
+
+function loadCfg() {
+  try {
+    const c = JSON.parse(localStorage.getItem(CFG_KEY) || '{}');
+    if (c.execUrl) el('execUrl').value = c.execUrl;
+    if (c.apiKey) el('apiKey').value = c.apiKey;
+  } catch (_) {}
+}
+el('saveCfg').onclick = () => {
+  localStorage.setItem(CFG_KEY, JSON.stringify({ execUrl: el('execUrl').value.trim(), apiKey: el('apiKey').value.trim() }));
+  setStatus('บันทึกการตั้งค่าไว้ในเครื่องนี้แล้ว');
+};
+function setStatus(msg, isErr) {
+  el('status').innerHTML = isErr ? `<span class="err">${msg}</span>` : msg;
+}
+async function postGas(action, payload) {
+  const url = el('execUrl').value.trim();
+  const key = el('apiKey').value.trim();
+  if (!url || !key) throw new Error('กรอก /exec URL และ PACK_API_KEY ก่อน');
+  const res = await fetch(url, {
+    method: 'POST',
+    body: JSON.stringify({ key, action, ...payload })
+  });
+  const json = await res.json();
+  if (!json.ok) throw new Error(json.error || 'GAS error');
+  return json.data;
+}
+async function listCams() {
+  const devs = await navigator.mediaDevices.enumerateDevices();
+  const cams = devs.filter(d => d.kind === 'videoinput');
+  const sel = el('camSelect');
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">กล้องเริ่มต้น</option>' + cams.map((c, i) =>
+    `<option value="${c.deviceId}">${c.label || 'USB Camera ' + (i + 1)}</option>`
+  ).join('');
+  if (cur) sel.value = cur;
+}
+async function startCam() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  const deviceId = el('camSelect').value;
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: deviceId ? { deviceId: { exact: deviceId } } : true,
+    audio: false
+  });
+  el('preview').srcObject = stream;
+  await listCams();
+  setStatus('เปิดกล้องสำเร็จ พร้อมอัด');
+}
+el('btnCam').onclick = () => startCam().catch(e => setStatus('เปิดกล้องไม่ได้: ' + e.message, true));
+
+el('btnRec').onclick = async () => {
+  try {
+    const order = el('orderNo').value.replace(/\D/g, '');
+    if (!order) throw new Error('กรอกเลขออเดอร์ก่อนเริ่มอัด');
+    if (!stream) await startCam();
+    chunks = [];
+    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8') ? 'video/webm;codecs=vp8' : 'video/webm';
+    recorder = new MediaRecorder(stream, { mimeType: mime });
+    recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    recorder.start(1000);
+    recStart = Date.now();
+    el('btnRec').disabled = true;
+    el('btnStop').disabled = false;
+    setStatus(`กำลังอัดออเดอร์ ${order}...`);
+  } catch (e) { setStatus(e.message, true); }
+};
+
+el('btnStop').onclick = async () => {
+  try {
+    el('btnStop').disabled = true;
+    await new Promise(r => { recorder.onstop = r; recorder.stop(); });
+    const blob = new Blob(chunks, { type: 'video/webm' });
+    const sec = Math.max(1, Math.round((Date.now() - recStart) / 1000));
+    const mb = +(blob.size / 1024 / 1024).toFixed(2);
+    const order = el('orderNo').value.replace(/\D/g, '');
+    setStatus(`กำลังขอ session อัปโหลด (${mb} MB)...`);
+
+    const sess = await postGas('videoSession', { order, ext: 'webm', origin: location.origin });
+    let fileId = '';
+    try {
+      const up = await fetch(sess.uri, { method: 'PUT', body: blob });
+      if (!up.ok) throw new Error('PUT ' + up.status);
+      const info = await up.json();
+      fileId = info.id;
+    } catch (_) {
+      setStatus('อัปตรงติด CORS — กำลังส่งผ่าน videoRelay...');
+      const chunkSize = 512 * 1024;
+      for (let start = 0; start < blob.size; start += chunkSize) {
+        const part = blob.slice(start, start + chunkSize);
+        const buf = await part.arrayBuffer();
+        const b64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
+        const r = await postGas('videoRelay', { uri: sess.uri, b64, start, total: blob.size });
+        if (r.done) fileId = r.id;
+      }
+    }
+    if (!fileId) throw new Error('ไม่ได้รับ Drive File ID');
+    const done = await postGas('videoDone', { order, id: fileId, sec, mb });
+    setStatus(`บันทึกสำเร็จ: <a href="${done.url}" target="_blank">เปิดคลิป</a>`);
+  } catch (e) {
+    setStatus('อัปโหลดไม่สำเร็จ: ' + e.message, true);
+  } finally {
+    el('btnRec').disabled = false;
+  }
+};
+loadCfg();
+</script>
+</body>
+</html>
