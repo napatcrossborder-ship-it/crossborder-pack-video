@@ -1,77 +1,308 @@
-let lastSeenScanTs = 0;
-let lastCmdTs = 0;
-let autoCameraTried = false;
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>บันทึกวิดีโอแพ็คสินค้า</title>
+  <style>
+    body { font-family: Inter, system-ui, sans-serif; margin: 0; padding: 20px; background: #F3F5F4; color: #0F1A14; }
+    .wrap { max-width: 920px; margin: 0 auto; background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.06); }
+    h2 { margin: 0 0 16px; font-size: 22px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; margin-bottom: 10px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; margin-bottom: 14px; }
+    input, select, button { padding: 11px 12px; font-size: 14px; border-radius: 8px; border: 1px solid #cbd5e1; box-sizing: border-box; }
+    button { border: none; background: #1e293b; color: #fff; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    video { width: 100%; max-height: 520px; background: #0f172a; border-radius: 12px; display: block; object-fit: cover; }
+    .actions { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+    #startBtn { background: #16a34a; }
+    #stopBtn { background: #64748b; }
+    #stopBtn.recording { background: #dc2626; }
+    #status { margin-top: 12px; padding: 12px 14px; border-radius: 8px; background: #f1f5f9; font-size: 14px; }
+    #resultLink { margin-top: 8px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h2>บันทึกวิดีโอแพ็คสินค้า</h2>
 
-function getWorkerBaseUrl() {
-  const raw =
-    document.getElementById('execUrl')?.value ||
-    document.getElementById('workerUrl')?.value ||
-    localStorage.getItem('workerUrl') ||
-    localStorage.getItem('execUrl') ||
-    'https://crossborder-pack-proxy.napat-crossborder.workers.dev';
-  return String(raw).trim().replace(/\/+$/, '');
-}
+    <div class="grid">
+      <input id="execUrl" placeholder="Worker URL" value="https://crossborder-pack-proxy.napat-crossborder.workers.dev" />
+      <input id="apiKey" type="password" placeholder="PACK_API_KEY" />
+      <button id="saveCfgBtn" type="button">จำค่าเครื่องนี้</button>
+    </div>
 
-function findButtonByText(text) {
-  return [...document.querySelectorAll('button')].find((b) =>
-    (b.textContent || '').includes(text)
-  );
-}
+    <div class="grid-2">
+      <input id="orderInput" placeholder="เลขออเดอร์..." />
+      <select id="cameraSelect"><option value="">กำลังค้นหากล้อง...</option></select>
+      <button id="testCamBtn" type="button">ทดสอบกล้อง</button>
+    </div>
 
-async function autoStartUsbCamera() {
-  if (autoCameraTried) return;
-  autoCameraTried = true;
+    <video id="preview" autoplay playsinline muted></video>
 
-  const testBtn =
-    document.getElementById('testCamBtn') || findButtonByText('ทดสอบกล้อง');
-  const camSelect = document.querySelector('select');
+    <div class="actions">
+      <button id="startBtn" type="button">เริ่มอัด</button>
+      <button id="stopBtn" type="button" disabled>หยุดและอัปโหลด</button>
+    </div>
 
-  if (camSelect && camSelect.options.length > 0) {
-    const usbIdx = [...camSelect.options].findIndex((o) =>
-      /5258:4a55|usb camera/i.test(o.textContent || '')
-    );
-    if (usbIdx >= 0 && camSelect.selectedIndex !== usbIdx) {
-      camSelect.selectedIndex = usbIdx;
-      camSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    <div id="status">กำลังเตรียมกล้อง...</div>
+    <div id="resultLink"></div>
+  </div>
+
+  <script>
+    const el = (id) => document.getElementById(id);
+
+    let currentStream = null;
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let isRecording = false;
+    let isUploading = false;
+    let lastSeenScanTs = 0;
+    let lastCmdTs = 0;
+
+    function getWorkerBaseUrl() {
+      const raw =
+        el('execUrl')?.value ||
+        localStorage.getItem('workerUrl') ||
+        localStorage.getItem('execUrl') ||
+        'https://crossborder-pack-proxy.napat-crossborder.workers.dev';
+      return String(raw).trim().replace(/\/+$/, '');
     }
-  }
 
-  if (typeof startCamera === 'function') {
-    try {
+    function loadSavedConfig() {
+      const savedUrl = localStorage.getItem('workerUrl') || localStorage.getItem('execUrl');
+      const savedKey = localStorage.getItem('apiKey');
+      if (savedUrl) el('execUrl').value = savedUrl;
+      if (savedKey) el('apiKey').value = savedKey;
+    }
+
+    function saveConfig() {
+      const cleanUrl = getWorkerBaseUrl();
+      const key = el('apiKey').value.trim();
+      localStorage.setItem('workerUrl', cleanUrl);
+      localStorage.setItem('execUrl', cleanUrl);
+      localStorage.setItem('apiKey', key);
+      el('status').textContent = 'จำค่าเครื่องนี้เรียบร้อยแล้ว';
+    }
+
+    async function refreshCameraList(preferredDeviceId = '') {
+      if (!navigator.mediaDevices?.enumerateDevices) return;
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter((d) => d.kind === 'videoinput');
+      const select = el('cameraSelect');
+      select.innerHTML = '';
+
+      cams.forEach((cam, idx) => {
+        const opt = document.createElement('option');
+        opt.value = cam.deviceId;
+        opt.textContent = cam.label || `USB Camera ${idx + 1}`;
+        select.appendChild(opt);
+      });
+
+      if (preferredDeviceId && [...select.options].some((o) => o.value === preferredDeviceId)) {
+        select.value = preferredDeviceId;
+        return;
+      }
+
+      const usbOpt = [...select.options].find((o) =>
+        /5258:4a55|usb camera/i.test(o.textContent || '')
+      );
+      if (usbOpt) {
+        select.value = usbOpt.value;
+      }
+    }
+
+    async function startCamera(explicitDeviceId = '') {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        el('status').textContent = 'เบราว์เซอร์ไม่รองรับการเปิดกล้อง';
+        return;
+      }
+
+      if (currentStream) {
+        currentStream.getTracks().forEach((t) => t.stop());
+        currentStream = null;
+      }
+
+      const selectedId = explicitDeviceId || el('cameraSelect').value;
+      const constraints = {
+        video: selectedId ? { deviceId: { exact: selectedId } } : true,
+        audio: false,
+      };
+
+      try {
+        currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+        el('preview').srcObject = currentStream;
+        const activeTrack = currentStream.getVideoTracks()[0];
+        const activeId = activeTrack?.getSettings?.().deviceId || selectedId;
+        await refreshCameraList(activeId);
+        el('status').textContent = `เปิดกล้องพร้อมใช้งาน: ${activeTrack?.label || 'USB Camera'}`;
+      } catch (err) {
+        el('status').textContent = 'ยังเปิดกล้องอัตโนมัติไม่ได้ กรุณากดปุ่ม "ทดสอบกล้อง" เพื่ออนุญาต';
+      }
+    }
+
+    function pickMimeType() {
+      const candidates = [
+        'video/webm;codecs=vp9',
+        'video/webm;codecs=vp8',
+        'video/webm',
+        'video/mp4',
+      ];
+      return candidates.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+    }
+
+    function startRecording() {
+      if (isRecording || isUploading) return;
+      if (!currentStream) {
+        el('status').textContent = 'ยังไม่พบสตรีมกล้อง กรุณากดทดสอบกล้องก่อน';
+        return;
+      }
+
+      recordedChunks = [];
+      const mimeType = pickMimeType();
+      mediaRecorder = mimeType
+        ? new MediaRecorder(currentStream, { mimeType })
+        : new MediaRecorder(currentStream);
+
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+      };
+
+      mediaRecorder.onstop = async () => {
+        isRecording = false;
+        el('startBtn').disabled = false;
+        el('stopBtn').disabled = true;
+        el('stopBtn').classList.remove('recording');
+        await uploadRecording();
+      };
+
+      mediaRecorder.start(1000);
+      isRecording = true;
+      el('startBtn').disabled = true;
+      el('stopBtn').disabled = false;
+      el('stopBtn').classList.add('recording');
+      el('resultLink').textContent = '';
+      const order = el('orderInput').value.trim() || '-';
+      el('status').textContent = `กำลังอัดวิดีโอออเดอร์ ${order}...`;
+    }
+
+    function stopRecording() {
+      if (!mediaRecorder || !isRecording) return;
+      el('status').textContent = 'กำลังหยุดอัดและเตรียมอัปโหลด...';
+      mediaRecorder.stop();
+    }
+
+    function blobToBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const out = String(reader.result || '');
+          resolve(out.includes(',') ? out.split(',')[1] : out);
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function uploadRecording() {
+      if (isUploading) return;
+      const order = el('orderInput').value.trim();
+      if (!recordedChunks.length) {
+        el('status').textContent = 'ไม่มีข้อมูลวิดีโอสำหรับอัปโหลด';
+        return;
+      }
+
+      isUploading = true;
+      const base = getWorkerBaseUrl();
+      const apiKey = el('apiKey').value.trim();
+      const blob = new Blob(recordedChunks, { type: mediaRecorder?.mimeType || 'video/webm' });
+
+      try {
+        el('status').textContent = `กำลังอัปโหลดวิดีโอออเดอร์ ${order || '(ไม่ระบุ)'}...`;
+        const base64Data = await blobToBase64(blob);
+        const res = await fetch(base, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'text/plain;charset=utf-8',
+            'X-API-Key': apiKey,
+          },
+          body: JSON.stringify({
+            action: 'uploadPackingVideo',
+            orderNo: order,
+            apiKey,
+            mimeType: blob.type,
+            filename: `${order || 'pack'}_${Date.now()}.webm`,
+            base64Data,
+          }),
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && (data.ok || data.url || data.fileUrl)) {
+          const url = data.url || data.fileUrl || '';
+          el('status').textContent = `อัปโหลดสำเร็จแล้ว (${order || 'ไม่มีเลขออเดอร์'})`;
+          el('resultLink').innerHTML = url
+            ? `ลิงก์คลิป: <a href="${url}" target="_blank" rel="noopener">${url}</a>`
+            : '';
+        } else {
+          el('status').textContent = `อัปโหลดไม่สำเร็จ (${res.status}) ${data.error || ''}`.trim();
+        }
+      } catch (err) {
+        el('status').textContent = `อัปโหลดผิดพลาด: ${err.message}`;
+      } finally {
+        isUploading = false;
+        recordedChunks = [];
+      }
+    }
+
+    function applyRemoteCmd(cmdData) {
+      if (!cmdData || !cmdData.cmdTs || cmdData.cmdTs === lastCmdTs) return;
+      lastCmdTs = cmdData.cmdTs;
+
+      if (cmdData.order && !isRecording) {
+        el('orderInput').value = cmdData.order;
+      }
+
+      if (cmdData.cmd === 'start') {
+        startRecording();
+      } else if (cmdData.cmd === 'stop') {
+        stopRecording();
+      }
+    }
+
+    async function pollScanQueue() {
+      const base = getWorkerBaseUrl();
+      if (!base) return;
+      try {
+        const res = await fetch(`${base}/scan-poll?clear=1`, { method: 'GET' });
+        const json = await res.json();
+        if (!json || !json.ok) return;
+
+        const item = json.data;
+        if (item && item.order && item.ts !== lastSeenScanTs) {
+          lastSeenScanTs = item.ts;
+          el('orderInput').value = item.order;
+          el('orderInput').dispatchEvent(new Event('input', { bubbles: true }));
+          el('status').textContent = `รับเลขออเดอร์จากแฮนด์เฮลด์แล้ว: ${item.order}`;
+        }
+
+        applyRemoteCmd(json.cmdData);
+      } catch (_) {
+        // ข้ามรอบที่เน็ตสะดุด
+      }
+    }
+
+    el('saveCfgBtn').addEventListener('click', saveConfig);
+    el('testCamBtn').addEventListener('click', () => startCamera(el('cameraSelect').value));
+    el('cameraSelect').addEventListener('change', () => startCamera(el('cameraSelect').value));
+    el('startBtn').addEventListener('click', startRecording);
+    el('stopBtn').addEventListener('click', stopRecording);
+
+    window.addEventListener('DOMContentLoaded', async () => {
+      loadSavedConfig();
+      await refreshCameraList();
       await startCamera();
-      return;
-    } catch (_) {}
-  }
-
-  if (testBtn && !testBtn.disabled) {
-    testBtn.click();
-  }
-}
-
-function applyRemoteCmd(cmdData) {
-  if (!cmdData || !cmdData.cmdTs || cmdData.cmdTs === lastCmdTs) return;
-  lastCmdTs = cmdData.cmdTs;
-
-  const startBtn =
-    document.getElementById('startBtn') || findButtonByText('เริ่มอัด');
-  const stopBtn =
-    document.getElementById('stopBtn') || findButtonByText('หยุดและอัปโหลด');
-  const statusEl = document.getElementById('status');
-
-  if (cmdData.cmd === 'start') {
-    if (startBtn && !startBtn.disabled) {
-      startBtn.click();
-      if (statusEl) statusEl.textContent = 'เริ่มอัดตามคำสั่งจากแฮนด์เฮลด์แล้ว';
-    }
-  } else if (cmdData.cmd === 'stop') {
-    if (stopBtn && !stopBtn.disabled) {
-      stopBtn.click();
-      if (statusEl) statusEl.textContent = 'กำลังหยุดและอัปโหลดตามคำสั่งจากแฮนด์เฮลด์...';
-    }
-  }
-}
-
-async function pollScanQueue() {
-  const base = getWorkerBaseUrl();
-  if (!base) return;
-  try {
+      setInterval(pollScanQueue, 1500);
+    });
+  </script>
+</body>
+</html>
