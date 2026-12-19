@@ -59,6 +59,7 @@
     let isUploading = false;
     let lastSeenScanTs = 0;
     let lastCmdTs = 0;
+    let firstPoll = true;
 
     function getWorkerBaseUrl() {
       const raw =
@@ -255,8 +256,8 @@
     }
 
     function applyRemoteCmd(cmdData) {
-      if (!cmdData || !cmdData.cmdTs || cmdData.cmdTs === lastCmdTs) return;
-      lastCmdTs = cmdData.cmdTs;
+      if (!cmdData || !cmdData.ts || cmdData.ts === lastCmdTs) return;   // Worker เก็บเวลาไว้ในชื่อ ts
+      lastCmdTs = cmdData.ts;
 
       if (cmdData.order && !isRecording) {
         el('orderInput').value = cmdData.order;
@@ -276,8 +277,9 @@
         const res = await fetch(`${base}/scan-poll?clear=1`, { method: 'GET' });
         const json = await res.json();
         if (!json || !json.ok) return;
+        if (firstPoll) { firstPoll = false; return; }   // รอบแรกหลังเปิดหน้า: ล้างของเก่าที่ค้างอยู่ ไม่ทำตาม
 
-        const item = json.data;
+        const item = json.scan;   // Worker ส่งมาในชื่อ scan (ไม่ใช่ data)
         if (item && item.order && item.ts !== lastSeenScanTs) {
           lastSeenScanTs = item.ts;
           el('orderInput').value = item.order;
@@ -285,7 +287,7 @@
           el('status').textContent = `รับเลขออเดอร์จากแฮนด์เฮลด์แล้ว: ${item.order}`;
         }
 
-        applyRemoteCmd(json.cmdData);
+        applyRemoteCmd(json.cmd);   // Worker ส่งมาในชื่อ cmd (ไม่ใช่ cmdData)
       } catch (_) {
         // ข้ามรอบที่เน็ตสะดุด
       }
