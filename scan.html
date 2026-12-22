@@ -1,119 +1,16 @@
-<!doctype html>
-<html lang="th">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>สแกนออเดอร์ส่งเข้าคอมฯ</title>
-  <style>
-    body { font-family: Inter, system-ui, sans-serif; padding: 16px; background: #F3F5F4; color: #0F1A14; }
-    input, button { width: 100%; padding: 14px; font-size: 16px; border-radius: 8px; box-sizing: border-box; margin-bottom: 10px; }
-    input { border: 1px solid #cbd5e1; background: #fff; }
-    button { border: none; background: #16a34a; color: #fff; font-weight: 600; cursor: pointer; }
-    button.stop-btn { background: #dc2626; }
-    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    #status { padding: 12px; border-radius: 8px; background: #e2e8f0; font-size: 15px; }
-  </style>
-</head>
-<body>
-  <h2>สแกนออเดอร์เข้าคอมฯ</h2>
-  <input id="workerUrl" placeholder="Worker URL" value="https://crossborder-pack-proxy.napat-crossborder.workers.dev" />
-  <input id="apiKey" type="password" placeholder="PACK_API_KEY" />
-  <button id="saveCfgBtn" type="button" style="background:#334155">จำค่าเครื่องนี้</button>
-
-  <input id="orderInput" placeholder="ยิงบาร์โค้ดออเดอร์ตรงนี้..." autofocus />
-
-  <div class="row">
-    <button id="startCmdBtn" type="button">เริ่มอัดบนคอมฯ</button>
-    <button id="stopCmdBtn" class="stop-btn" type="button">หยุดและอัปโหลด</button>
-  </div>
-
-  <div id="status">พร้อมสแกน</div>
-
-  <script>
-    (function () {
-      const el = (id) => document.getElementById(id);
-
-      function baseUrl() {
-        return String(el('workerUrl').value || '').trim().replace(/\/+$/, '');
-      }
-
-      function saveCfg() {
-        localStorage.setItem('workerUrl', baseUrl());
-        localStorage.setItem('apiKey', el('apiKey').value.trim());
-        el('status').textContent = 'จำค่าเครื่องนี้แล้ว';
-      }
-
-      async function queueOrder(order) {
-        const clean = String(order || '').trim();
-        if (!clean) return;
-        el('status').textContent = 'กำลังส่งออเดอร์ ' + clean + '...';
-        try {
-          const res = await fetch(baseUrl() + '/scan-queue', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-API-Key': el('apiKey').value.trim(),
-            },
-            body: JSON.stringify({ order: clean }),
-          });
-          const json = await res.json().catch(() => ({}));
-          if (res.ok && json.ok) {
-            el('status').textContent = 'ส่งออเดอร์สำเร็จ: ' + clean;
-          } else {
-            el('status').textContent = 'ส่งไม่สำเร็จ (' + res.status + ')';
-          }
-        } catch (err) {
-          el('status').textContent = 'เชื่อมต่อไม่ได้: ' + err.message;
-        }
-      }
-
-      async function sendCmd(cmd) {
-        const order = el('orderInput').value.trim();
-        el('status').textContent = cmd === 'start' ? 'กำลังสั่งเริ่มอัด...' : 'กำลังสั่งหยุดและอัปโหลด...';
-        try {
-          const res = await fetch(baseUrl() + '/scan-cmd', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-API-Key': el('apiKey').value.trim(),
-            },
-            body: JSON.stringify({ cmd: cmd, order: order }),
-          });
-          const json = await res.json().catch(() => ({}));
-          if (res.ok && json.ok) {
-            el('status').textContent = cmd === 'start' ? 'ส่งคำสั่งเริ่มอัดแล้ว' : 'ส่งคำสั่งหยุดและอัปโหลดแล้ว';
-          } else {
-            el('status').textContent = 'สั่งงานไม่สำเร็จ (' + res.status + ')';
-          }
-        } catch (err) {
-          el('status').textContent = 'เชื่อมต่อไม่ได้: ' + err.message;
-        }
-        el('orderInput').focus();
-      }
-
-      window.sendCmd = sendCmd;
-
-      window.addEventListener('DOMContentLoaded', () => {
-        const savedUrl = localStorage.getItem('workerUrl');
-        const savedKey = localStorage.getItem('apiKey');
-        if (savedUrl) el('workerUrl').value = savedUrl;
-        if (savedKey) el('apiKey').value = savedKey;
-
-        el('saveCfgBtn').addEventListener('click', saveCfg);
-        el('startCmdBtn').addEventListener('click', () => sendCmd('start'));
-        el('stopCmdBtn').addEventListener('click', () => sendCmd('stop'));
-
-        el('orderInput').addEventListener('keydown', async (e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            const val = el('orderInput').value.trim();
-            if (!val) return;
-            await queueOrder(val);
-            el('orderInput').select();
-          }
-        });
-      });
-    })();
-  </script>
-</body>
-</html>
+<!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zebra - ส่งเข้าคอม</title>
+<style>body{font-family:system-ui;padding:14px;background:#F3F5F4}input,button{width:100%;padding:14px;font-size:16px;margin:0 0 10px;box-sizing:border-box;border-radius:8px;border:1px solid #cbd5e1}button{border:0;background:#16a34a;color:#fff;font-weight:600}.g{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}.g button{background:#cbd5e1;color:#000}.g .on{background:#0f766e;color:#fff}</style></head><body>
+<div class="g" id="st"></div>
+<input id="w" placeholder="Worker URL" value="https://crossborder-pack-proxy.napat-crossborder.workers.dev">
+<input id="o" placeholder="ยิงออเดอร์ตรงนี้" autofocus>
+<button onclick="go('start')">เริ่มอัด</button><button onclick="go('stop')" style="background:#dc2626">หยุดและอัปโหลด</button>
+<div id="s">พร้อม</div>
+<script>
+let S=localStorage.station||'A';const $=i=>document.getElementById(i);
+$('w').value=localStorage.w||$('w').value;
+function draw(){$('st').innerHTML=['A','B','C'].map(x=>`<button class="${x==S?'on':''}" onclick="S='${x}';localStorage.station=S;draw()">โต๊ะ ${x}</button>`).join('');$('s').textContent='ส่งไปโต๊ะ '+S}draw();
+async function post(p,b){localStorage.w=$('w').value;try{const r=await fetch($('w').value.replace(/\/+$/,'')+p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...b,station:S})});$('s').textContent=(r.ok?'ส่งแล้ว โต๊ะ '+S:'ส่งไม่ได้ '+r.status)}catch(e){$('s').textContent='เชื่อมต่อไม่ได้'}}
+$('o').addEventListener('keydown',e=>{if(e.key=='Enter'&&$('o').value.trim()){post('/scan-queue',{order:$('o').value.trim()});$('o').select()}});
+function go(c){post('/scan-cmd',{cmd:c,order:$('o').value.trim()});$('o').focus()}
+</script></body></html>
