@@ -1,7 +1,7 @@
 <!doctype html><html lang="th"><head><meta charset="utf-8"><title>อัดวิดีโอแพ็ค</title>
 <style>body{font-family:system-ui;margin:0;padding:12px;background:#F3F5F4}#top{display:flex;gap:8px;margin-bottom:10px}#top input{flex:1;padding:8px}
 #p{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(380px,1fr))}.b{background:#fff;border-radius:10px;padding:12px}
-video{width:100%;background:#0f172a;border-radius:8px}input,select,button{padding:9px;font-size:14px;margin:4px 0}button{border:0;background:#16a34a;color:#fff;border-radius:6px}.rec{background:#dc2626}</style></head><body>
+video{width:100%;background:#0f172a;border-radius:8px}video.mirror{transform:scaleX(-1)}input,select,button{padding:9px;font-size:14px;margin:4px 0}button{border:0;background:#16a34a;color:#fff;border-radius:6px}.rec{background:#dc2626}</style></head><body>
 <div id="top"><input id="w" placeholder="Worker URL"><input id="k" type="password" placeholder="PACK_API_KEY (เว้นว่างได้)"><button onclick="save()">จำ</button></div>
 <div id="p"></div>
 <script>
@@ -14,12 +14,16 @@ const ST=(new URLSearchParams(location.search).get('stations')||'A').toUpperCase
 const P={};
 function mk(s,i){
   const d=document.createElement('div');d.className='b';
-  d.innerHTML=`<b>โต๊ะ ${s}</b> <select></select><br><video autoplay playsinline muted></video><br>
+  d.innerHTML=`<b>โต๊ะ ${s}</b> <select></select> <button class="fl" type="button" style="background:#334155;padding:5px 8px;font-size:12px">กลับด้าน</button><br><video autoplay playsinline muted></video><br>
   <input placeholder="เลขออเดอร์"> <button class="go">เริ่มอัด</button> <button class="end" disabled>หยุดและอัปโหลด</button> <button class="no" disabled style="background:#64748b">ทิ้งคลิป</button><div class="m">กำลังเตรียม...</div>`;
   $('p').appendChild(d);
   const q=x=>d.querySelector(x),p=P[s]={s,i,d,sel:q('select'),v:q('video'),o:q('input'),m:q('.m'),stream:null,rec:null,ch:[],on:0,up:0,cancel:0,lastCmd:0,lastScan:0};
   q('.go').onclick=()=>start(p);q('.end').onclick=()=>stop(p);q('.no').onclick=()=>{p.cancel=1;stop(p)};
   p.sel.onchange=()=>{L['cam'+s]=p.sel.value;cam(p)};
+  const fl=q('.fl');
+  const applyFlip=on=>p.v.classList.toggle('mirror',!!on);
+  applyFlip(L['flip'+s]==='1');
+  fl.onclick=()=>{const next=!(L['flip'+s]==='1');L['flip'+s]=next?'1':'0';applyFlip(next)};
 }
 async function cam(p){
   p.stream&&p.stream.getTracks().forEach(t=>t.stop());
