@@ -1,310 +1,75 @@
-<!doctype html>
-<html lang="th">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>บันทึกวิดีโอแพ็คสินค้า</title>
-  <style>
-    body { font-family: Inter, system-ui, sans-serif; margin: 0; padding: 20px; background: #F3F5F4; color: #0F1A14; }
-    .wrap { max-width: 920px; margin: 0 auto; background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.06); }
-    h2 { margin: 0 0 16px; font-size: 22px; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; margin-bottom: 10px; }
-    .grid-2 { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; margin-bottom: 14px; }
-    input, select, button { padding: 11px 12px; font-size: 14px; border-radius: 8px; border: 1px solid #cbd5e1; box-sizing: border-box; }
-    button { border: none; background: #1e293b; color: #fff; font-weight: 600; cursor: pointer; white-space: nowrap; }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    video { width: 100%; max-height: 520px; background: #0f172a; border-radius: 12px; display: block; object-fit: cover; }
-    .actions { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
-    #startBtn { background: #16a34a; }
-    #stopBtn { background: #64748b; }
-    #stopBtn.recording { background: #dc2626; }
-    #status { margin-top: 12px; padding: 12px 14px; border-radius: 8px; background: #f1f5f9; font-size: 14px; }
-    #resultLink { margin-top: 8px; font-size: 14px; }
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <h2>บันทึกวิดีโอแพ็คสินค้า</h2>
-
-    <div class="grid">
-      <input id="execUrl" placeholder="Worker URL" value="https://crossborder-pack-proxy.napat-crossborder.workers.dev" />
-      <input id="apiKey" type="password" placeholder="PACK_API_KEY" />
-      <button id="saveCfgBtn" type="button">จำค่าเครื่องนี้</button>
-    </div>
-
-    <div class="grid-2">
-      <input id="orderInput" placeholder="เลขออเดอร์..." />
-      <select id="cameraSelect"><option value="">กำลังค้นหากล้อง...</option></select>
-      <button id="testCamBtn" type="button">ทดสอบกล้อง</button>
-    </div>
-
-    <video id="preview" autoplay playsinline muted></video>
-
-    <div class="actions">
-      <button id="startBtn" type="button">เริ่มอัด</button>
-      <button id="stopBtn" type="button" disabled>หยุดและอัปโหลด</button>
-    </div>
-
-    <div id="status">กำลังเตรียมกล้อง...</div>
-    <div id="resultLink"></div>
-  </div>
-
-  <script>
-    const el = (id) => document.getElementById(id);
-
-    let currentStream = null;
-    let mediaRecorder = null;
-    let recordedChunks = [];
-    let isRecording = false;
-    let isUploading = false;
-    let lastSeenScanTs = 0;
-    let lastCmdTs = 0;
-    let firstPoll = true;
-
-    function getWorkerBaseUrl() {
-      const raw =
-        el('execUrl')?.value ||
-        localStorage.getItem('workerUrl') ||
-        localStorage.getItem('execUrl') ||
-        'https://crossborder-pack-proxy.napat-crossborder.workers.dev';
-      return String(raw).trim().replace(/\/+$/, '');
-    }
-
-    function loadSavedConfig() {
-      const savedUrl = localStorage.getItem('workerUrl') || localStorage.getItem('execUrl');
-      const savedKey = localStorage.getItem('apiKey');
-      if (savedUrl) el('execUrl').value = savedUrl;
-      if (savedKey) el('apiKey').value = savedKey;
-    }
-
-    function saveConfig() {
-      const cleanUrl = getWorkerBaseUrl();
-      const key = el('apiKey').value.trim();
-      localStorage.setItem('workerUrl', cleanUrl);
-      localStorage.setItem('execUrl', cleanUrl);
-      localStorage.setItem('apiKey', key);
-      el('status').textContent = 'จำค่าเครื่องนี้เรียบร้อยแล้ว';
-    }
-
-    async function refreshCameraList(preferredDeviceId = '') {
-      if (!navigator.mediaDevices?.enumerateDevices) return;
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const cams = devices.filter((d) => d.kind === 'videoinput');
-      const select = el('cameraSelect');
-      select.innerHTML = '';
-
-      cams.forEach((cam, idx) => {
-        const opt = document.createElement('option');
-        opt.value = cam.deviceId;
-        opt.textContent = cam.label || `USB Camera ${idx + 1}`;
-        select.appendChild(opt);
-      });
-
-      if (preferredDeviceId && [...select.options].some((o) => o.value === preferredDeviceId)) {
-        select.value = preferredDeviceId;
-        return;
-      }
-
-      const usbOpt = [...select.options].find((o) =>
-        /5258:4a55|usb camera/i.test(o.textContent || '')
-      );
-      if (usbOpt) {
-        select.value = usbOpt.value;
-      }
-    }
-
-    async function startCamera(explicitDeviceId = '') {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        el('status').textContent = 'เบราว์เซอร์ไม่รองรับการเปิดกล้อง';
-        return;
-      }
-
-      if (currentStream) {
-        currentStream.getTracks().forEach((t) => t.stop());
-        currentStream = null;
-      }
-
-      const selectedId = explicitDeviceId || el('cameraSelect').value;
-      const constraints = {
-        video: selectedId ? { deviceId: { exact: selectedId } } : true,
-        audio: false,
-      };
-
-      try {
-        currentStream = await navigator.mediaDevices.getUserMedia(constraints);
-        el('preview').srcObject = currentStream;
-        const activeTrack = currentStream.getVideoTracks()[0];
-        const activeId = activeTrack?.getSettings?.().deviceId || selectedId;
-        await refreshCameraList(activeId);
-        el('status').textContent = `เปิดกล้องพร้อมใช้งาน: ${activeTrack?.label || 'USB Camera'}`;
-      } catch (err) {
-        el('status').textContent = 'ยังเปิดกล้องอัตโนมัติไม่ได้ กรุณากดปุ่ม "ทดสอบกล้อง" เพื่ออนุญาต';
-      }
-    }
-
-    function pickMimeType() {
-      const candidates = [
-        'video/webm;codecs=vp9',
-        'video/webm;codecs=vp8',
-        'video/webm',
-        'video/mp4',
-      ];
-      return candidates.find((t) => MediaRecorder.isTypeSupported(t)) || '';
-    }
-
-    function startRecording() {
-      if (isRecording || isUploading) return;
-      if (!currentStream) {
-        el('status').textContent = 'ยังไม่พบสตรีมกล้อง กรุณากดทดสอบกล้องก่อน';
-        return;
-      }
-
-      recordedChunks = [];
-      const mimeType = pickMimeType();
-      mediaRecorder = mimeType
-        ? new MediaRecorder(currentStream, { mimeType })
-        : new MediaRecorder(currentStream);
-
-      mediaRecorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) recordedChunks.push(e.data);
-      };
-
-      mediaRecorder.onstop = async () => {
-        isRecording = false;
-        el('startBtn').disabled = false;
-        el('stopBtn').disabled = true;
-        el('stopBtn').classList.remove('recording');
-        await uploadRecording();
-      };
-
-      mediaRecorder.start(1000);
-      isRecording = true;
-      el('startBtn').disabled = true;
-      el('stopBtn').disabled = false;
-      el('stopBtn').classList.add('recording');
-      el('resultLink').textContent = '';
-      const order = el('orderInput').value.trim() || '-';
-      el('status').textContent = `กำลังอัดวิดีโอออเดอร์ ${order}...`;
-    }
-
-    function stopRecording() {
-      if (!mediaRecorder || !isRecording) return;
-      el('status').textContent = 'กำลังหยุดอัดและเตรียมอัปโหลด...';
-      mediaRecorder.stop();
-    }
-
-    function blobToBase64(blob) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          const out = String(reader.result || '');
-          resolve(out.includes(',') ? out.split(',')[1] : out);
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
-    }
-
-    async function uploadRecording() {
-      if (isUploading) return;
-      const order = el('orderInput').value.trim();
-      if (!recordedChunks.length) {
-        el('status').textContent = 'ไม่มีข้อมูลวิดีโอสำหรับอัปโหลด';
-        return;
-      }
-
-      isUploading = true;
-      const base = getWorkerBaseUrl();
-      const apiKey = el('apiKey').value.trim();
-      const blob = new Blob(recordedChunks, { type: mediaRecorder?.mimeType || 'video/webm' });
-
-      try {
-        el('status').textContent = `กำลังอัปโหลดวิดีโอออเดอร์ ${order || '(ไม่ระบุ)'}...`;
-        const base64Data = await blobToBase64(blob);
-        const res = await fetch(base, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'text/plain;charset=utf-8',
-            'X-API-Key': apiKey,
-          },
-          body: JSON.stringify({
-            action: 'uploadPackingVideo',
-            orderNo: order,
-            apiKey,
-            mimeType: blob.type,
-            filename: `${order || 'pack'}_${Date.now()}.webm`,
-            base64Data,
-          }),
-        });
-
-        const data = await res.json().catch(() => ({}));
-        if (res.ok && (data.ok || data.url || data.fileUrl)) {
-          const url = data.url || data.fileUrl || '';
-          el('status').textContent = `อัปโหลดสำเร็จแล้ว (${order || 'ไม่มีเลขออเดอร์'})`;
-          el('resultLink').innerHTML = url
-            ? `ลิงก์คลิป: <a href="${url}" target="_blank" rel="noopener">${url}</a>`
-            : '';
-        } else {
-          el('status').textContent = `อัปโหลดไม่สำเร็จ (${res.status}) ${data.error || ''}`.trim();
-        }
-      } catch (err) {
-        el('status').textContent = `อัปโหลดผิดพลาด: ${err.message}`;
-      } finally {
-        isUploading = false;
-        recordedChunks = [];
-      }
-    }
-
-    function applyRemoteCmd(cmdData) {
-      if (!cmdData || !cmdData.ts || cmdData.ts === lastCmdTs) return;   // Worker เก็บเวลาไว้ในชื่อ ts
-      lastCmdTs = cmdData.ts;
-
-      if (cmdData.order && !isRecording) {
-        el('orderInput').value = cmdData.order;
-      }
-
-      if (cmdData.cmd === 'start') {
-        startRecording();
-      } else if (cmdData.cmd === 'stop') {
-        stopRecording();
-      }
-    }
-
-    async function pollScanQueue() {
-      const base = getWorkerBaseUrl();
-      if (!base) return;
-      try {
-        const res = await fetch(`${base}/scan-poll?clear=1`, { method: 'GET' });
-        const json = await res.json();
-        if (!json || !json.ok) return;
-        if (firstPoll) { firstPoll = false; return; }   // รอบแรกหลังเปิดหน้า: ล้างของเก่าที่ค้างอยู่ ไม่ทำตาม
-
-        const item = json.scan;   // Worker ส่งมาในชื่อ scan (ไม่ใช่ data)
-        if (item && item.order && item.ts !== lastSeenScanTs) {
-          lastSeenScanTs = item.ts;
-          el('orderInput').value = item.order;
-          el('orderInput').dispatchEvent(new Event('input', { bubbles: true }));
-          el('status').textContent = `รับเลขออเดอร์จากแฮนด์เฮลด์แล้ว: ${item.order}`;
-        }
-
-        applyRemoteCmd(json.cmd);   // Worker ส่งมาในชื่อ cmd (ไม่ใช่ cmdData)
-      } catch (_) {
-        // ข้ามรอบที่เน็ตสะดุด
-      }
-    }
-
-    el('saveCfgBtn').addEventListener('click', saveConfig);
-    el('testCamBtn').addEventListener('click', () => startCamera(el('cameraSelect').value));
-    el('cameraSelect').addEventListener('change', () => startCamera(el('cameraSelect').value));
-    el('startBtn').addEventListener('click', startRecording);
-    el('stopBtn').addEventListener('click', stopRecording);
-
-    window.addEventListener('DOMContentLoaded', async () => {
-      loadSavedConfig();
-      await refreshCameraList();
-      await startCamera();
-      setInterval(pollScanQueue, 1500);
-    });
-  </script>
-</body>
-</html>
+<!doctype html><html lang="th"><head><meta charset="utf-8"><title>อัดวิดีโอแพ็ค</title>
+<style>body{font-family:system-ui;margin:0;padding:12px;background:#F3F5F4}#top{display:flex;gap:8px;margin-bottom:10px}#top input{flex:1;padding:8px}
+#p{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(380px,1fr))}.b{background:#fff;border-radius:10px;padding:12px}
+video{width:100%;background:#0f172a;border-radius:8px}input,select,button{padding:9px;font-size:14px;margin:4px 0}button{border:0;background:#16a34a;color:#fff;border-radius:6px}.rec{background:#dc2626}</style></head><body>
+<div id="top"><input id="w" placeholder="Worker URL"><input id="k" type="password" placeholder="PACK_API_KEY (เว้นว่างได้)"><button onclick="save()">จำ</button></div>
+<div id="p"></div>
+<script>
+const $=i=>document.getElementById(i),L=localStorage;
+$('w').value=L.w||'https://crossborder-pack-proxy.napat-crossborder.workers.dev';$('k').value=L.k||'';
+const save=()=>{L.w=$('w').value;L.k=$('k').value};
+const base=()=>$('w').value.trim().replace(/\/+$/,'');
+// โต๊ะที่คอมเครื่องนี้ดูแล: เปิดด้วย ?stations=A,B  (ไม่ใส่ = A)
+const ST=(new URLSearchParams(location.search).get('stations')||'A').toUpperCase().split(',').map(s=>s.trim()).filter(Boolean);
+const P={};
+function mk(s,i){
+  const d=document.createElement('div');d.className='b';
+  d.innerHTML=`<b>โต๊ะ ${s}</b> <select></select><br><video autoplay playsinline muted></video><br>
+  <input placeholder="เลขออเดอร์"> <button class="go">เริ่มอัด</button> <button class="end" disabled>หยุดและอัปโหลด</button> <button class="no" disabled style="background:#64748b">ทิ้งคลิป</button><div class="m">กำลังเตรียม...</div>`;
+  $('p').appendChild(d);
+  const q=x=>d.querySelector(x),p=P[s]={s,i,d,sel:q('select'),v:q('video'),o:q('input'),m:q('.m'),stream:null,rec:null,ch:[],on:0,up:0,cancel:0,lastCmd:0,lastScan:0};
+  q('.go').onclick=()=>start(p);q('.end').onclick=()=>stop(p);q('.no').onclick=()=>{p.cancel=1;stop(p)};
+  p.sel.onchange=()=>{L['cam'+s]=p.sel.value;cam(p)};
+}
+async function cam(p){
+  p.stream&&p.stream.getTracks().forEach(t=>t.stop());
+  try{p.stream=await navigator.mediaDevices.getUserMedia({video:p.sel.value?{deviceId:{exact:p.sel.value}}:true,audio:false});p.v.srcObject=p.stream;p.m.textContent='กล้องพร้อม: '+p.stream.getVideoTracks()[0].label}
+  catch(e){p.m.textContent='เปิดกล้องไม่ได้: '+e.message}
+}
+async function init(){
+  ST.forEach(mk);
+  try{(await navigator.mediaDevices.getUserMedia({video:true})).getTracks().forEach(t=>t.stop())}catch(e){}   // ขอสิทธิ์ครั้งแรก เพื่อให้เห็นชื่อกล้อง
+  const cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput');
+  for(const s of ST){const p=P[s];
+    p.sel.innerHTML=cams.map((c,i)=>`<option value="${c.deviceId}">${c.label||'กล้อง '+(i+1)}</option>`).join('');
+    const sv=L['cam'+s];p.sel.value=cams.some(c=>c.deviceId==sv)?sv:(cams[p.i]||cams[0]||{}).deviceId||'';   // ไม่เคยเลือก: โต๊ะที่ i ใช้กล้องตัวที่ i
+    await cam(p);}
+  setInterval(poll,1500);
+}
+function start(p){
+  if(p.on||p.up)return;if(!p.stream)return p.m.textContent='ยังไม่มีกล้อง';
+  if(!p.o.value.trim())return p.m.textContent='ยังไม่มีเลขออเดอร์';
+  p.ch=[];p.cancel=0;p.order=p.o.value.trim();
+  p.rec=new MediaRecorder(p.stream,{mimeType:['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))});
+  p.rec.ondataavailable=e=>e.data.size&&p.ch.push(e.data);
+  p.rec.onstop=()=>done(p);
+  p.rec.start(1000);p.on=1;ui(p);p.m.textContent='กำลังอัด '+p.order;
+}
+function stop(p){if(p.on){p.on=0;p.rec.stop();ui(p)}}
+function ui(p){const q=x=>p.d.querySelector(x);q('.go').disabled=p.on||p.up;q('.end').disabled=!p.on;q('.no').disabled=!p.on;q('.end').className='end'+(p.on?' rec':'')}
+const b64=b=>new Promise(r=>{const f=new FileReader();f.onloadend=()=>r(String(f.result).split(',')[1]);f.readAsDataURL(b)});
+async function done(p){
+  if(p.cancel||!p.ch.length){p.m.textContent='ทิ้งคลิปแล้ว';return}
+  p.up=1;ui(p);p.m.textContent='กำลังอัปโหลด '+p.order+'...';
+  try{
+    const blob=new Blob(p.ch,{type:'video/webm'}),k=$('k').value.trim();
+    const r=await fetch(base(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8','X-API-Key':k},body:JSON.stringify({action:'uploadPackingVideo',orderNo:p.order,station:p.s,packer:p.packer||'',apiKey:k,mimeType:blob.type,filename:`${p.order}_${p.s}_${Date.now()}.webm`,base64Data:await b64(blob)})});
+    const j=await r.json().catch(()=>({})),u=j.url||j.fileUrl;
+    p.m.innerHTML=r.ok&&(j.ok||u)?'อัปโหลดแล้ว '+p.order+(u?` <a href="${u}" target="_blank">ลิงก์</a>`:''):'อัปโหลดไม่สำเร็จ '+r.status+' '+(j.error||'');
+  }catch(e){p.m.textContent='อัปโหลดผิดพลาด: '+e.message}
+  p.up=0;p.ch=[];ui(p);
+}
+let first=1;
+async function poll(){
+  try{
+    const j=await(await fetch(`${base()}/scan-poll?stations=${ST.join(',')}`)).json();
+    if(!j.ok)return;
+    if(first){first=0;return}   // รอบแรกทิ้ง: ของเก่าที่ค้างในคิว ไม่ทำตาม
+    for(const s of ST){const p=P[s],{scan,cmd}=j.stations[s]||{};
+      if(scan&&scan.ts!=p.lastScan){p.lastScan=scan.ts;if(!p.on)p.o.value=scan.order}
+      if(cmd&&cmd.ts!=p.lastCmd){p.lastCmd=cmd.ts;if(cmd.order&&!p.on)p.o.value=cmd.order;p.packer=cmd.packer||p.packer;
+        if(cmd.cmd=='start')start(p);else if(cmd.cmd=='stop')stop(p);else if(cmd.cmd=='cancel'){p.cancel=1;stop(p)}}}
+  }catch(e){}
+}
+init();
+</script></body></html>
