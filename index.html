@@ -25,15 +25,37 @@ function mk(s,i){
   applyFlip(L['flip'+s]!=='0');
   fl.onclick=()=>{const next=!(L['flip'+s]!=='0');L['flip'+s]=next?'1':'0';applyFlip(next)};
 }
+// กล้องตัวเดียวกัน (deviceId เดียวกัน) ใช้ stream ร่วมกัน ไม่เปิดซ้ำ — เปิดซ้ำตัวเดิมมักขึ้น Timeout starting video source
+const S={};   // deviceId -> {stream, n}
+function release(p){
+  if(!p.dev)return;const e=S[p.dev];p.dev=null;p.stream=null;
+  if(e&&--e.n<=0){e.stream.getTracks().forEach(t=>t.stop());delete S[e.id]}
+}
+async function open(id){
+  if(S[id])return S[id];
+  let err;
+  for(let i=0;i<4;i++){   // เปิดไม่ติดให้ลองใหม่ (ถอยรอ 1.5 วินาที)
+    try{const stream=await navigator.mediaDevices.getUserMedia({video:id?{deviceId:{exact:id}}:true,audio:false});return S[id]={id,stream,n:0}}
+    catch(e){err=e;await new Promise(r=>setTimeout(r,1500))}
+  }
+  throw err;
+}
 async function cam(p){
-  p.stream&&p.stream.getTracks().forEach(t=>t.stop());
-  try{p.stream=await navigator.mediaDevices.getUserMedia({video:p.sel.value?{deviceId:{exact:p.sel.value}}:true,audio:false});p.v.srcObject=p.stream;p.m.textContent='กล้องพร้อม: '+p.stream.getVideoTracks()[0].label}
-  catch(e){p.m.textContent='เปิดกล้องไม่ได้: '+e.message}
+  if(p.on){p.m.textContent='กำลังอัดอยู่ เปลี่ยนกล้องไม่ได้';return}
+  release(p);p.m.textContent='กำลังเปิดกล้อง...';
+  try{
+    const id=p.sel.value,e=await open(id);e.n++;p.dev=id;p.stream=e.stream;p.v.srcObject=e.stream;
+    p.m.textContent='กล้องพร้อม: '+e.stream.getVideoTracks()[0].label;
+  }catch(e){p.m.textContent='เปิดกล้องไม่ได้: '+e.message+' (ปิดแท็บ/แอปอื่นที่ใช้กล้อง แล้วกดรีเฟรช)'}
 }
 async function init(){
   ST.forEach(mk);
-  try{(await navigator.mediaDevices.getUserMedia({video:true})).getTracks().forEach(t=>t.stop())}catch(e){}   // ขอสิทธิ์ครั้งแรก เพื่อให้เห็นชื่อกล้อง
-  const cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput');
+  let cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput');
+  if(!cams.some(c=>c.label)){   // ยังไม่ได้สิทธิ์ → ขอครั้งเดียวเพื่อให้เห็นชื่อกล้อง แล้วปล่อยทันที
+    try{(await navigator.mediaDevices.getUserMedia({video:true})).getTracks().forEach(t=>t.stop())}catch(e){}
+    await new Promise(r=>setTimeout(r,800));
+    cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput');
+  }
   for(const s of ST){const p=P[s];
     p.sel.innerHTML=cams.map((c,i)=>`<option value="${c.deviceId}">${c.label||'กล้อง '+(i+1)}</option>`).join('');
     const sv=L['cam'+s];p.sel.value=cams.some(c=>c.deviceId==sv)?sv:(cams[p.i]||cams[0]||{}).deviceId||'';   // ไม่เคยเลือก: โต๊ะที่ i ใช้กล้องตัวที่ i
@@ -47,9 +69,9 @@ function start(p){
   p.rec=new MediaRecorder(p.stream,{mimeType:['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))});
   p.rec.ondataavailable=e=>e.data.size&&p.ch.push(e.data);
   p.rec.onstop=()=>done(p);
-  p.rec.start(1000);p.on=1;ui(p);p.m.textContent='กำลังอัด '+p.order;
+  p.t0=Date.now();p.rec.start(1000);p.on=1;ui(p);p.m.textContent='กำลังอัด '+p.order;
 }
-function stop(p){if(p.on){p.on=0;p.rec.stop();ui(p)}}
+function stop(p){if(p.on){p.on=0;p.t1=Date.now();p.rec.stop();ui(p)}}
 function ui(p){const q=x=>p.d.querySelector(x);q('.go').disabled=p.on||p.up;q('.end').disabled=!p.on;q('.no').disabled=!p.on;q('.end').className='end'+(p.on?' rec':'')}
 const b64=b=>new Promise(r=>{const f=new FileReader();f.onloadend=()=>r(String(f.result).split(',')[1]);f.readAsDataURL(b)});
 async function done(p){
@@ -57,7 +79,7 @@ async function done(p){
   p.up=1;ui(p);p.m.textContent='กำลังอัปโหลด '+p.order+'...';
   try{
     const blob=new Blob(p.ch,{type:'video/webm'}),k=$('k').value.trim();
-    const r=await fetch(base(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8','X-API-Key':k},body:JSON.stringify({action:'uploadPackingVideo',orderNo:p.order,station:p.s,packer:p.packer||'',apiKey:k,mimeType:blob.type,filename:`${p.order}_${p.s}_${Date.now()}.webm`,base64Data:await b64(blob)})});
+    const r=await fetch(base(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8','X-API-Key':k},body:JSON.stringify({action:'uploadPackingVideo',orderNo:p.order,station:p.s,packer:p.packer||'',sec:Math.round(((p.t1||Date.now())-p.t0)/1000),apiKey:k,mimeType:blob.type,filename:`${p.order}_${p.s}_${Date.now()}.webm`,base64Data:await b64(blob)})});
     const j=await r.json().catch(()=>({})),u=j.url||j.fileUrl;
     p.m.innerHTML=r.ok&&(j.ok||u)?'อัปโหลดแล้ว '+p.order+(u?` <a href="${u}" target="_blank">ลิงก์</a>`:''):'อัปโหลดไม่สำเร็จ '+r.status+' '+(j.error||'');
   }catch(e){p.m.textContent='อัปโหลดผิดพลาด: '+e.message}
