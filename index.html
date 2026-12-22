@@ -18,7 +18,7 @@ function mk(s,i){
   <input placeholder="เลขออเดอร์"> <button class="go">เริ่มอัด</button> <button class="end" disabled>หยุดและอัปโหลด</button> <button class="no" disabled style="background:#64748b">ทิ้งคลิป</button><div class="m">กำลังเตรียม...</div>`;
   $('p').appendChild(d);
   const q=x=>d.querySelector(x),p=P[s]={s,i,d,sel:q('select'),v:q('video'),o:q('input'),m:q('.m'),stream:null,rec:null,ch:[],on:0,up:0,cancel:0,lastCmd:0,lastScan:0};
-  q('.go').onclick=()=>start(p);q('.end').onclick=()=>stop(p);q('.no').onclick=()=>{p.cancel=1;stop(p)};
+  q('.go').onclick=()=>start(p);q('.end').onclick=()=>stop(p);q('.no').onclick=()=>stop(p,1);
   p.sel.onchange=()=>{L['cam'+s]=p.sel.value;cam(p)};
   const fl=q('.fl');
   const applyFlip=on=>p.v.classList.toggle('nomirror',!on);
@@ -62,28 +62,36 @@ async function init(){
     await cam(p);}
   setInterval(poll,1500);
 }
+const MAXMIN=15;   // ลืมสั่งหยุด: หยุดและอัปโหลดเองเมื่ออัดครบกี่นาที
 function start(p){
-  if(p.on||p.up)return;if(!p.stream)return p.m.textContent='ยังไม่มีกล้อง';
+  if(!p.stream)return p.m.textContent='ยังไม่มีกล้อง';
   if(!p.o.value.trim())return p.m.textContent='ยังไม่มีเลขออเดอร์';
-  p.ch=[];p.cancel=0;p.order=p.o.value.trim();
-  p.rec=new MediaRecorder(p.stream,{mimeType:['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))});
-  p.rec.ondataavailable=e=>e.data.size&&p.ch.push(e.data);
-  p.rec.onstop=()=>done(p);
-  p.t0=Date.now();p.rec.start(1000);p.on=1;ui(p);p.m.textContent='กำลังอัด '+p.order;
+  if(p.on){p.packer='';stop(p)}   // ยังอัดออเดอร์เก่าค้างอยู่ (ลืมสั่งหยุด) → ปิดคลิปเก่าและอัปโหลดก่อน แล้วเริ่มอันใหม่
+  const j={order:p.o.value.trim(),ch:[],cancel:0,packer:'',t0:Date.now(),t1:0};
+  j.rec=new MediaRecorder(p.stream,{mimeType:['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))});
+  j.rec.ondataavailable=e=>e.data.size&&j.ch.push(e.data);
+  j.rec.onstop=()=>done(p,j);
+  j.rec.start(1000);j.timer=setTimeout(()=>{if(p.job===j){p.packer='';stop(p)}},MAXMIN*60000);
+  p.job=j;p.on=1;ui(p);p.m.textContent='กำลังอัด '+j.order;
 }
-function stop(p){if(p.on){p.on=0;p.t1=Date.now();p.rec.stop();ui(p)}}
-function ui(p){const q=x=>p.d.querySelector(x);q('.go').disabled=p.on||p.up;q('.end').disabled=!p.on;q('.no').disabled=!p.on;q('.end').className='end'+(p.on?' rec':'')}
+function stop(p,cancel){
+  const j=p.job;if(!p.on||!j)return;
+  clearTimeout(j.timer);j.cancel=cancel?1:0;j.packer=p.packer||'';j.t1=Date.now();
+  p.on=0;p.job=null;j.rec.stop();ui(p);
+}
+function ui(p){const q=x=>p.d.querySelector(x);q('.go').disabled=p.on;q('.end').disabled=!p.on;q('.no').disabled=!p.on;q('.end').className='end'+(p.on?' rec':'')}
 const b64=b=>new Promise(r=>{const f=new FileReader();f.onloadend=()=>r(String(f.result).split(',')[1]);f.readAsDataURL(b)});
-async function done(p){
-  if(p.cancel||!p.ch.length){p.m.textContent='ทิ้งคลิปแล้ว';return}
-  p.up=1;ui(p);p.m.textContent='กำลังอัปโหลด '+p.order+'...';
+async function done(p,j){
+  if(j.cancel||!j.ch.length){if(!p.on)p.m.textContent='ทิ้งคลิปแล้ว';return}
+  p.up=(p.up||0)+1;const show=t=>{if(!p.on)p.m.innerHTML=t};
+  show('กำลังอัปโหลด '+j.order+'...');
   try{
-    const blob=new Blob(p.ch,{type:'video/webm'}),k=$('k').value.trim();
-    const r=await fetch(base(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8','X-API-Key':k},body:JSON.stringify({action:'uploadPackingVideo',orderNo:p.order,station:p.s,packer:p.packer||'',sec:Math.round(((p.t1||Date.now())-p.t0)/1000),apiKey:k,mimeType:blob.type,filename:`${p.order}_${p.s}_${Date.now()}.webm`,base64Data:await b64(blob)})});
-    const j=await r.json().catch(()=>({})),u=j.url||j.fileUrl;
-    p.m.innerHTML=r.ok&&(j.ok||u)?'อัปโหลดแล้ว '+p.order+(u?` <a href="${u}" target="_blank">ลิงก์</a>`:''):'อัปโหลดไม่สำเร็จ '+r.status+' '+(j.error||'');
-  }catch(e){p.m.textContent='อัปโหลดผิดพลาด: '+e.message}
-  p.up=0;p.ch=[];ui(p);
+    const blob=new Blob(j.ch,{type:'video/webm'}),k=$('k').value.trim();
+    const r=await fetch(base(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8','X-API-Key':k},body:JSON.stringify({action:'uploadPackingVideo',orderNo:j.order,station:p.s,packer:j.packer,sec:Math.round((j.t1-j.t0)/1000),apiKey:k,mimeType:blob.type,filename:`${j.order}_${p.s}_${Date.now()}.webm`,base64Data:await b64(blob)})});
+    const d=await r.json().catch(()=>({})),u=(d.data&&d.data.url)||d.url||d.fileUrl;
+    show(r.ok&&(d.ok||u)?'อัปโหลดแล้ว '+j.order+(u?` <a href="${u}" target="_blank">ลิงก์</a>`:''):'อัปโหลดไม่สำเร็จ '+j.order+' ('+r.status+') '+(d.error||''));
+  }catch(e){show('อัปโหลดผิดพลาด '+j.order+': '+e.message)}
+  p.up--;j.ch=[];
 }
 let first=1;
 async function poll(){
@@ -93,8 +101,9 @@ async function poll(){
     if(first){first=0;return}   // รอบแรกทิ้ง: ของเก่าที่ค้างในคิว ไม่ทำตาม
     for(const s of ST){const p=P[s],{scan,cmd}=j.stations[s]||{};
       if(scan&&scan.ts!=p.lastScan){p.lastScan=scan.ts;if(!p.on)p.o.value=scan.order}
-      if(cmd&&cmd.ts!=p.lastCmd){p.lastCmd=cmd.ts;if(cmd.order&&!p.on)p.o.value=cmd.order;p.packer=cmd.packer||p.packer;
-        if(cmd.cmd=='start')start(p);else if(cmd.cmd=='stop')stop(p);else if(cmd.cmd=='cancel'){p.cancel=1;stop(p)}}}
+      if(cmd&&cmd.ts!=p.lastCmd){p.lastCmd=cmd.ts;if(cmd.cmd=='start'&&p.on){p.packer='';stop(p)}   // ออเดอร์ใหม่มาทั้งที่ยังอัดเก่าอยู่
+        if(cmd.order&&!p.on)p.o.value=cmd.order;p.packer=cmd.packer||'';
+        if(cmd.cmd=='start')start(p);else if(cmd.cmd=='stop')stop(p);else if(cmd.cmd=='cancel')stop(p,1)}}
   }catch(e){}
 }
 init();
