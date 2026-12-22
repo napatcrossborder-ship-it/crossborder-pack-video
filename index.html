@@ -1,7 +1,7 @@
 <!doctype html><html lang="th"><head><meta charset="utf-8"><title>อัดวิดีโอแพ็ค</title>
 <style>body{font-family:system-ui;margin:0;padding:12px;background:#F3F5F4}#top{display:flex;gap:8px;margin-bottom:10px}#top input{flex:1;padding:8px}
 #p{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(380px,1fr))}.b{background:#fff;border-radius:10px;padding:12px}
-video{width:100%;background:#0f172a;border-radius:8px}video.mirror{transform:scaleX(-1)}input,select,button{padding:9px;font-size:14px;margin:4px 0}button{border:0;background:#16a34a;color:#fff;border-radius:6px}.rec{background:#dc2626}</style></head><body>
+video{width:100%;background:#0f172a;border-radius:8px;transform:scaleX(-1)}video.nomirror{transform:none}input,select,button{padding:9px;font-size:14px;margin:4px 0}button{border:0;background:#16a34a;color:#fff;border-radius:6px}.rec{background:#dc2626}</style></head><body>
 <div id="top"><input id="w" placeholder="Worker URL"><input id="k" type="password" placeholder="PACK_API_KEY (เว้นว่างได้)"><button onclick="save()">จำ</button></div>
 <div id="p"></div>
 <script>
@@ -21,9 +21,9 @@ function mk(s,i){
   q('.go').onclick=()=>start(p);q('.end').onclick=()=>stop(p);q('.no').onclick=()=>{p.cancel=1;stop(p)};
   p.sel.onchange=()=>{L['cam'+s]=p.sel.value;cam(p)};
   const fl=q('.fl');
-  const applyFlip=on=>p.v.classList.toggle('mirror',!!on);
-  applyFlip(L['flip'+s]==='1');
-  fl.onclick=()=>{const next=!(L['flip'+s]==='1');L['flip'+s]=next?'1':'0';applyFlip(next)};
+  const applyFlip=on=>p.v.classList.toggle('nomirror',!on);
+  applyFlip(L['flip'+s]!=='0');
+  fl.onclick=()=>{const next=!(L['flip'+s]!=='0');L['flip'+s]=next?'1':'0';applyFlip(next)};
 }
 async function cam(p){
   p.stream&&p.stream.getTracks().forEach(t=>t.stop());
