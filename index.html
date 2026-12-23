@@ -1,110 +1,186 @@
 <!doctype html><html lang="th"><head><meta charset="utf-8"><title>อัดวิดีโอแพ็ค</title>
-<style>body{font-family:system-ui;margin:0;padding:12px;background:#F3F5F4}#top{display:flex;gap:8px;margin-bottom:10px}#top input{flex:1;padding:8px}
+<style>body{font-family:system-ui;margin:0;padding:12px;background:#F3F5F4}#top{display:flex;gap:8px;margin-bottom:6px}#top input{flex:1;padding:8px}
+#bar{margin-bottom:10px;font-size:14px;font-weight:600;min-height:20px}.bad{color:#b91c1c}.good{color:#15803d}
 #p{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(380px,1fr))}.b{background:#fff;border-radius:10px;padding:12px}
-video{width:100%;background:#0f172a;border-radius:8px;transform:scaleX(-1)}video.nomirror{transform:none}input,select,button{padding:9px;font-size:14px;margin:4px 0}button{border:0;background:#16a34a;color:#fff;border-radius:6px}.rec{background:#dc2626}</style></head><body>
-<div id="top"><input id="w" placeholder="Worker URL"><input id="k" type="password" placeholder="PACK_API_KEY (เว้นว่างได้)"><button onclick="save()">จำ</button></div>
+video{width:100%;background:#0f172a;border-radius:8px;transform:scaleX(-1)}video.nomirror{transform:none}input,select,button{padding:9px;font-size:14px;margin:4px 0}button{border:0;background:#16a34a;color:#fff;border-radius:6px}button:disabled{opacity:.45}.rec{background:#dc2626}</style></head><body>
+<div id="top"><input id="w" placeholder="Worker URL"><input id="k" type="password" placeholder="PACK_API_KEY (เว้นว่างได้)"><input id="f" placeholder="Firebase path (เว้นว่างได้) เช่น https://xxx.firebasedatabase.app/pack/โทเค็น"><button onclick="save()">จำ</button></div>
+<div id="bar"></div>
 <div id="p"></div>
 <script>
-const $=i=>document.getElementById(i),L=localStorage;
-$('w').value=L.w||'https://crossborder-pack-proxy.napat-crossborder.workers.dev';$('k').value=L.k||'';
-const save=()=>{L.w=$('w').value;L.k=$('k').value};
+const $=i=>document.getElementById(i),L=localStorage,sleep=ms=>new Promise(r=>setTimeout(r,ms));
+$('w').value=L.w||'https://crossborder-pack-proxy.napat-crossborder.workers.dev';$('k').value=L.k||'';$('f').value=L.f||'';
+const save=()=>{L.w=$('w').value;L.k=$('k').value;L.f=$('f').value.trim();location.reload()};
+const FB=()=>$('f').value.trim().replace(/\/+$/,'');
 const base=()=>$('w').value.trim().replace(/\/+$/,'');
 // โต๊ะที่คอมเครื่องนี้ดูแล: เปิดด้วย ?stations=A,B  (ไม่ใส่ = A)
 const ST=(new URLSearchParams(location.search).get('stations')||'A').toUpperCase().split(',').map(s=>s.trim()).filter(Boolean);
+const MAXMIN=15, HB_SEC=300, POLL_MS=2000;   // อัดนานสุดกี่นาทีถ้าลืมสั่งหยุด · ส่งสัญญาณออนไลน์ทุกกี่วินาที · ถามคำสั่งทุกกี่ ms
 const P={};
+const api=async body=>{   // เรียก Apps Script ผ่าน Worker (Worker เติม key ให้ ถ้าช่อง key ว่าง)
+  const r=await fetch(base(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({...body,key:$('k').value.trim()})});
+  const j=await r.json().catch(()=>({}));if(!r.ok||!j.ok)throw new Error(j.error||('HTTP '+r.status));return j.data;
+};
+
+/* ---------- คลิปที่รอส่ง: เก็บในเครื่องจนกว่า Drive รับแล้ว (รีเฟรช/เน็ตหลุด/คอมรีสตาร์ท ก็ไม่หาย) ---------- */
+const mem=[];let memId=0;
+const idb=()=>new Promise(res=>{try{const r=indexedDB.open('packq2',1);r.onupgradeneeded=()=>r.result.createObjectStore('q',{keyPath:'id',autoIncrement:true});r.onsuccess=()=>res(r.result);r.onerror=()=>res(null)}catch(e){res(null)}});
+const qAdd=async it=>{const db=await idb();if(!db){it.id=++memId;mem.push(it);return}await new Promise(r=>{const tx=db.transaction('q','readwrite');tx.objectStore('q').add(it);tx.oncomplete=tx.onerror=()=>{db.close();r()}})};
+const qAll=async()=>{const db=await idb();if(!db)return mem.slice();return await new Promise(r=>{const q=db.transaction('q').objectStore('q').getAll();q.onsuccess=()=>{db.close();r(q.result.concat(mem))};q.onerror=()=>{db.close();r(mem.slice())}})};
+const qDel=async it=>{const i=mem.indexOf(it);if(i>=0){mem.splice(i,1);return}const db=await idb();if(!db)return;await new Promise(r=>{const tx=db.transaction('q','readwrite');tx.objectStore('q').delete(it.id);tx.oncomplete=tx.onerror=()=>{db.close();r()}})};
+let pend=0,lastErr='',draining=0;
+const b64=b=>new Promise(r=>{const f=new FileReader();f.onloadend=()=>r(String(f.result).split(',')[1]);f.readAsDataURL(b)});
+async function upload(it){   // ส่งทีละก้อน 2 MB ผ่าน session ของ Drive (ก้อนไหนพลาดลองซ้ำ 3 ครั้ง)
+  const s=await api({action:'videoSession',order:it.order,ext:'webm'}),total=it.blob.size,CH=2*1024*1024;let pos=0,id='';
+  for(;;){
+    const end=Math.min(pos+CH,total),d=await b64(it.blob.slice(pos,end));let r;
+    for(let t=0;t<3;t++){try{r=await api({action:'videoRelay',uri:s.uri,b64:d,start:pos,total});break}catch(e){if(t==2)throw e;await sleep(2000)}}
+    if(r.done){id=r.id;break}
+    if(typeof r.next==='number'&&end<total){pos=end;continue}
+    throw new Error('ส่งต่อ Drive ไม่สำเร็จ');
+  }
+  await api({action:'videoDone',order:it.order,id,sec:it.sec,mb:Math.round(total/104857.6)/10,cam:'โต๊ะ '+it.station});
+}
+async function drain(){
+  if(draining)return;draining=1;
+  try{for(;;){
+    const items=await qAll();pend=items.length;bar();if(!items.length)break;
+    const it=items.sort((a,b)=>a.ts-b.ts)[0];
+    try{await upload(it);await qDel(it);lastErr='';const p=P[it.station];if(p&&!p.on)p.m.innerHTML='อัปโหลดแล้ว '+it.order+' ✓'}
+    catch(e){it.tries=(it.tries||0)+1;lastErr=it.order+': '+e.message;bar();await sleep(Math.min(60000,5000*it.tries))}
+  }}finally{draining=0;bar()}
+}
+function bar(){const e=$('bar');
+  e.className=pend&&lastErr?'bad':'good';
+  e.textContent=pend?`⬆ คลิปรอส่ง ${pend} คลิป${lastErr?' · ส่งไม่สำเร็จ ('+lastErr+') ระบบจะลองใหม่เอง · คลิปยังอยู่ในเครื่องนี้ ห้ามล้างข้อมูลเบราว์เซอร์':' · กำลังส่ง'}`:'';
+}
+
+/* ---------- กล้อง: ตัวเดียวกันใช้ stream ร่วมกัน · หลุดแล้วเปิดใหม่เอง ---------- */
+const S={};   // deviceId -> {id,stream,n}
+function release(p){if(!p.dev)return;const e=S[p.dev];p.dev=null;p.stream=null;if(e&&--e.n<=0){e.stream.getTracks().forEach(t=>t.stop());delete S[e.id]}}
+async function open(id){
+  if(S[id])return S[id];let err;
+  for(let i=0;i<4;i++){
+    try{
+      const stream=await navigator.mediaDevices.getUserMedia({video:id?{deviceId:{exact:id}}:true,audio:false}),e=S[id]={id,stream,n:0};
+      stream.getVideoTracks()[0].addEventListener('ended',()=>lost(e));return e;
+    }catch(x){err=x;await sleep(1500)}
+  }
+  throw err;
+}
+function lost(e){   // กล้องหลุด (สายหลุด/ไดรเวอร์รีเซ็ต): ปิดคลิปที่อัดอยู่ให้ ส่งเท่าที่มี แล้วพยายามเปิดใหม่
+  if(S[e.id]===e)delete S[e.id];
+  for(const p of Object.values(P))if(p.dev===e.id){if(p.on){p.packer='';stop(p)}p.dev=null;p.stream=null;p.m.innerHTML='<b class="bad">กล้องหลุด — กำลังเชื่อมต่อใหม่…</b>';retryCam(p)}
+}
+async function retryCam(p){if(p.retrying)return;p.retrying=1;for(;;){await sleep(3000);if(p.stream)break;try{await cam(p,1);if(p.stream)break}catch(e){}}p.retrying=0}
+async function cam(p,quiet){
+  if(p.on){p.m.textContent='กำลังอัดอยู่ เปลี่ยนกล้องไม่ได้';return}
+  release(p);if(!quiet)p.m.textContent='กำลังเปิดกล้อง...';
+  try{const id=p.sel.value,e=await open(id);e.n++;p.dev=id;p.stream=e.stream;p.v.srcObject=e.stream;p.m.textContent='กล้องพร้อม: '+e.stream.getVideoTracks()[0].label}
+  catch(e){p.m.innerHTML='<b class="bad">เปิดกล้องไม่ได้: '+e.message+' (ปิดแท็บ/แอปอื่นที่ใช้กล้อง)</b>'}
+}
+
+/* ---------- ช่องของแต่ละโต๊ะ ---------- */
 function mk(s,i){
   const d=document.createElement('div');d.className='b';
   d.innerHTML=`<b>โต๊ะ ${s}</b> <select></select> <button class="fl" type="button" style="background:#334155;padding:5px 8px;font-size:12px">กลับด้าน</button><br><video autoplay playsinline muted></video><br>
   <input placeholder="เลขออเดอร์"> <button class="go">เริ่มอัด</button> <button class="end" disabled>หยุดและอัปโหลด</button> <button class="no" disabled style="background:#64748b">ทิ้งคลิป</button><div class="m">กำลังเตรียม...</div>`;
   $('p').appendChild(d);
-  const q=x=>d.querySelector(x),p=P[s]={s,i,d,sel:q('select'),v:q('video'),o:q('input'),m:q('.m'),stream:null,rec:null,ch:[],on:0,up:0,cancel:0,lastCmd:0,lastScan:0};
+  const q=x=>d.querySelector(x),p=P[s]={s,i,d,sel:q('select'),v:q('video'),o:q('input'),m:q('.m'),stream:null,dev:null,on:0,job:null,packer:''};
   q('.go').onclick=()=>start(p);q('.end').onclick=()=>stop(p);q('.no').onclick=()=>stop(p,1);
   p.sel.onchange=()=>{L['cam'+s]=p.sel.value;cam(p)};
-  const fl=q('.fl');
-  const applyFlip=on=>p.v.classList.toggle('nomirror',!on);
-  applyFlip(L['flip'+s]!=='0');
-  fl.onclick=()=>{const next=!(L['flip'+s]!=='0');L['flip'+s]=next?'1':'0';applyFlip(next)};
+  const applyFlip=on=>p.v.classList.toggle('nomirror',!on);applyFlip(L['flip'+s]!=='0');
+  q('.fl').onclick=()=>{const n=!(L['flip'+s]!=='0');L['flip'+s]=n?'1':'0';applyFlip(n)};
 }
-// กล้องตัวเดียวกัน (deviceId เดียวกัน) ใช้ stream ร่วมกัน ไม่เปิดซ้ำ — เปิดซ้ำตัวเดิมมักขึ้น Timeout starting video source
-const S={};   // deviceId -> {stream, n}
-function release(p){
-  if(!p.dev)return;const e=S[p.dev];p.dev=null;p.stream=null;
-  if(e&&--e.n<=0){e.stream.getTracks().forEach(t=>t.stop());delete S[e.id]}
-}
-async function open(id){
-  if(S[id])return S[id];
-  let err;
-  for(let i=0;i<4;i++){   // เปิดไม่ติดให้ลองใหม่ (ถอยรอ 1.5 วินาที)
-    try{const stream=await navigator.mediaDevices.getUserMedia({video:id?{deviceId:{exact:id}}:true,audio:false});return S[id]={id,stream,n:0}}
-    catch(e){err=e;await new Promise(r=>setTimeout(r,1500))}
-  }
-  throw err;
-}
-async function cam(p){
-  if(p.on){p.m.textContent='กำลังอัดอยู่ เปลี่ยนกล้องไม่ได้';return}
-  release(p);p.m.textContent='กำลังเปิดกล้อง...';
-  try{
-    const id=p.sel.value,e=await open(id);e.n++;p.dev=id;p.stream=e.stream;p.v.srcObject=e.stream;
-    p.m.textContent='กล้องพร้อม: '+e.stream.getVideoTracks()[0].label;
-  }catch(e){p.m.textContent='เปิดกล้องไม่ได้: '+e.message+' (ปิดแท็บ/แอปอื่นที่ใช้กล้อง แล้วกดรีเฟรช)'}
-}
-async function init(){
-  ST.forEach(mk);
-  let cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput');
-  if(!cams.some(c=>c.label)){   // ยังไม่ได้สิทธิ์ → ขอครั้งเดียวเพื่อให้เห็นชื่อกล้อง แล้วปล่อยทันที
-    try{(await navigator.mediaDevices.getUserMedia({video:true})).getTracks().forEach(t=>t.stop())}catch(e){}
-    await new Promise(r=>setTimeout(r,800));
-    cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput');
-  }
-  for(const s of ST){const p=P[s];
-    p.sel.innerHTML=cams.map((c,i)=>`<option value="${c.deviceId}">${c.label||'กล้อง '+(i+1)}</option>`).join('');
-    const sv=L['cam'+s];p.sel.value=cams.some(c=>c.deviceId==sv)?sv:(cams[p.i]||cams[0]||{}).deviceId||'';   // ไม่เคยเลือก: โต๊ะที่ i ใช้กล้องตัวที่ i
-    await cam(p);}
-  setInterval(poll,1500);
-}
-const MAXMIN=15;   // ลืมสั่งหยุด: หยุดและอัปโหลดเองเมื่ออัดครบกี่นาที
 function start(p){
   if(!p.stream)return p.m.textContent='ยังไม่มีกล้อง';
   if(!p.o.value.trim())return p.m.textContent='ยังไม่มีเลขออเดอร์';
-  if(p.on){p.packer='';stop(p)}   // ยังอัดออเดอร์เก่าค้างอยู่ (ลืมสั่งหยุด) → ปิดคลิปเก่าและอัปโหลดก่อน แล้วเริ่มอันใหม่
+  if(p.on){p.packer='';stop(p)}   // ออเดอร์เก่ายังอัดค้าง (ลืมสั่งหยุด/คำสั่งหยุดหาย) → ปิดคลิปเก่าและส่งก่อน แล้วเริ่มอันใหม่
   const j={order:p.o.value.trim(),ch:[],cancel:0,packer:'',t0:Date.now(),t1:0};
   j.rec=new MediaRecorder(p.stream,{mimeType:['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))});
   j.rec.ondataavailable=e=>e.data.size&&j.ch.push(e.data);
   j.rec.onstop=()=>done(p,j);
   j.rec.start(1000);j.timer=setTimeout(()=>{if(p.job===j){p.packer='';stop(p)}},MAXMIN*60000);
-  p.job=j;p.on=1;ui(p);p.m.textContent='กำลังอัด '+j.order;
+  p.job=j;p.on=1;ui(p);p.m.textContent='● กำลังอัด '+j.order;
 }
 function stop(p,cancel){
   const j=p.job;if(!p.on||!j)return;
   clearTimeout(j.timer);j.cancel=cancel?1:0;j.packer=p.packer||'';j.t1=Date.now();
-  p.on=0;p.job=null;j.rec.stop();ui(p);
+  p.on=0;p.job=null;try{j.rec.stop()}catch(e){done(p,j)}ui(p);
 }
 function ui(p){const q=x=>p.d.querySelector(x);q('.go').disabled=p.on;q('.end').disabled=!p.on;q('.no').disabled=!p.on;q('.end').className='end'+(p.on?' rec':'')}
-const b64=b=>new Promise(r=>{const f=new FileReader();f.onloadend=()=>r(String(f.result).split(',')[1]);f.readAsDataURL(b)});
 async function done(p,j){
-  if(j.cancel||!j.ch.length){if(!p.on)p.m.textContent='ทิ้งคลิปแล้ว';return}
-  p.up=(p.up||0)+1;const show=t=>{if(!p.on)p.m.innerHTML=t};
-  show('กำลังอัปโหลด '+j.order+'...');
-  try{
-    const blob=new Blob(j.ch,{type:'video/webm'}),k=$('k').value.trim();
-    const r=await fetch(base(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8','X-API-Key':k},body:JSON.stringify({action:'uploadPackingVideo',orderNo:j.order,station:p.s,packer:j.packer,sec:Math.round((j.t1-j.t0)/1000),apiKey:k,mimeType:blob.type,filename:`${j.order}_${p.s}_${Date.now()}.webm`,base64Data:await b64(blob)})});
-    const d=await r.json().catch(()=>({})),u=(d.data&&d.data.url)||d.url||d.fileUrl;
-    show(r.ok&&(d.ok||u)?'อัปโหลดแล้ว '+j.order+(u?` <a href="${u}" target="_blank">ลิงก์</a>`:''):'อัปโหลดไม่สำเร็จ '+j.order+' ('+r.status+') '+(d.error||''));
-  }catch(e){show('อัปโหลดผิดพลาด '+j.order+': '+e.message)}
-  p.up--;j.ch=[];
+  if(j.cancel||!j.ch.length){if(!p.on)p.m.textContent='ทิ้งคลิปแล้ว '+j.order;return}
+  const blob=new Blob(j.ch,{type:'video/webm'});j.ch=[];const sec=Math.round(((j.t1||Date.now())-j.t0)/1000);
+  if(blob.size<1000||sec<1){return}
+  if(!p.on)p.m.textContent='เก็บคลิป '+j.order+' แล้ว กำลังส่ง…';
+  await qAdd({order:j.order,station:p.s,packer:j.packer,sec,blob,ts:Date.now()});   // เก็บลงเครื่องก่อนเสมอ แล้วค่อยส่ง
+  drain();
 }
-let first=1;
-async function poll(){
+
+/* ---------- คำสั่งจากแท็บแพ็ค: มา 2 ทาง (Firebase เร็ว · Cloudflare KV สำรอง) ใครถึงก่อนทำก่อน ตัวซ้ำข้ามด้วย id ---------- */
+const seen=new Set();
+function act(it){
+  const k=it.id||(it.station+':'+it.ts);if(seen.has(k))return;seen.add(k);if(seen.size>500)seen.delete(seen.values().next().value);
+  const p=P[it.station];if(!p)return;
+  if(it.kind=='scan'){if(!p.on)p.o.value=it.order;return}
+  if(it.cmd=='start'){if(p.on){p.packer='';stop(p)}p.o.value=it.order||p.o.value;p.packer='';start(p)}
+  else if(it.cmd=='stop'||it.cmd=='cancel'){
+    if(!p.on||(it.order&&p.job.order!==it.order))return;   // หยุดเฉพาะคลิปของออเดอร์นี้ (ไม่ตรง = เป็นของที่ปิดไปแล้ว ข้าม)
+    p.packer=it.packer||'';stop(p,it.cmd=='cancel')
+  }
+}
+let since=-1;
+async function poll(){   // ทางสำรอง: Cloudflare KV (ช้ากว่า แต่เป็นของเดิมที่ใช้ได้)
   try{
-    const j=await(await fetch(`${base()}/scan-poll?stations=${ST.join(',')}`)).json();
+    const j=await(await fetch(`${base()}/scan-poll?stations=${ST.join(',')}&since=${since<0?0:since}`)).json();
     if(!j.ok)return;
-    if(first){first=0;return}   // รอบแรกทิ้ง: ของเก่าที่ค้างในคิว ไม่ทำตาม
-    for(const s of ST){const p=P[s],{scan,cmd}=j.stations[s]||{};
-      if(scan&&scan.ts!=p.lastScan){p.lastScan=scan.ts;if(!p.on)p.o.value=scan.order}
-      if(cmd&&cmd.ts!=p.lastCmd){p.lastCmd=cmd.ts;if(cmd.cmd=='start'&&p.on){p.packer='';stop(p)}   // ออเดอร์ใหม่มาทั้งที่ยังอัดเก่าอยู่
-        if(cmd.order&&!p.on)p.o.value=cmd.order;p.packer=cmd.packer||'';
-        if(cmd.cmd=='start')start(p);else if(cmd.cmd=='stop')stop(p);else if(cmd.cmd=='cancel')stop(p,1)}}
+    const first=since<0;since=Math.max(since,j.max||0);
+    for(const it of j.items.sort((a,b)=>a.ts-b.ts)){if(first){seen.add(it.id||(it.station+':'+it.ts))}else act(it)}   // รอบแรกหลังเปิดหน้า: ของเก่าที่ค้างในคิว ไม่ทำตาม
   }catch(e){}
 }
+let es=null,fbFirst=true,fbOk=false;
+function fbStart(){   // ทางด่วน: Firebase Realtime Database (ส่งถึงทันที)
+  if(!FB())return;
+  const del=id=>fetch(`${FB()}/cmd/${id}.json`,{method:'DELETE'}).catch(()=>{});
+  const item=(id,v)=>v&&typeof v=='object'&&v.cmd!==undefined?{...v,id,kind:v.kind||'cmd'}:null;
+  es=new EventSource(`${FB()}/cmd.json`);
+  const on=e=>{
+    let m;try{m=JSON.parse(e.data)}catch(x){return}
+    fbOk=true;const path=m.path||'/',parts=path.split('/').filter(Boolean);
+    if(parts.length==0){   // ภาพรวมทั้งหมด (ตอนต่อสาย/ต่อใหม่)
+      const list=Object.entries(m.data||{}).map(([id,v])=>item(id,v)).filter(Boolean).sort((a,b)=>a.id<b.id?-1:1);
+      if(fbFirst){fbFirst=false;list.forEach(i=>{seen.add(i.id);del(i.id)});return}   // ของเก่าก่อนเปิดหน้า: ไม่ทำตาม
+      list.forEach(i=>{act(i);del(i.id)});return;
+    }
+    if(parts.length==1){const i=item(parts[0],m.data);if(i){act(i);del(i.id)}}
+  };
+  es.addEventListener('put',on);es.addEventListener('patch',on);
+  es.onerror=()=>{fbOk=false};
+}
+async function ping(){
+  const ok=ST.filter(s=>P[s].stream);   // บอกเฉพาะโต๊ะที่กล้องพร้อมจริง
+  if(!ok.length)return;
+  if(FB()){for(const s of ok)fetch(`${FB()}/hb/${s}.json`,{method:'PUT',body:'{".sv":"timestamp"}'}).catch(()=>{})}
+  else try{await fetch(base()+'/pc-ping',{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({stations:ok})})}catch(e){}
+}
+
+async function init(){
+  ST.forEach(mk);
+  try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
+  const wake=async()=>{try{await navigator.wakeLock.request('screen')}catch(e){}};wake();document.addEventListener('visibilitychange',()=>{if(!document.hidden)wake()});   // กันจอ/เครื่องหลับ
+  let cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput');
+  if(!cams.some(c=>c.label)){   // ยังไม่ได้สิทธิ์ → ขอครั้งเดียวเพื่อให้เห็นชื่อกล้อง แล้วปล่อยทันที
+    try{(await navigator.mediaDevices.getUserMedia({video:true})).getTracks().forEach(t=>t.stop())}catch(e){}
+    await sleep(800);cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput');
+  }
+  for(const s of ST){const p=P[s];
+    p.sel.innerHTML=cams.map((c,i)=>`<option value="${c.deviceId}">${c.label||'กล้อง '+(i+1)}</option>`).join('');
+    const sv=L['cam'+s];p.sel.value=cams.some(c=>c.deviceId==sv)?sv:(cams[p.i]||cams[0]||{}).deviceId||'';   // ไม่เคยเลือก: โต๊ะที่ i ใช้กล้องตัวที่ i
+    await cam(p);
+    if(!p.stream)retryCam(p);}
+  setInterval(poll,POLL_MS);fbStart();ping();setInterval(ping,(FB()?30:HB_SEC)*1000);
+  drain();setInterval(drain,60000);   // คลิปที่ค้างจากรอบก่อน/ส่งไม่ผ่าน → ส่งต่อ
+}
+window.addEventListener('beforeunload',e=>{if(Object.values(P).some(p=>p.on)){e.preventDefault();e.returnValue=''}});
 init();
 </script></body></html>
