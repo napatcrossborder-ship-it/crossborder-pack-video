@@ -5,6 +5,7 @@
 video{width:100%;background:#0f172a;border-radius:8px;transform:scaleX(-1)}video.nomirror{transform:none}input,select,button{padding:9px;font-size:14px;margin:4px 0}button{border:0;background:#16a34a;color:#fff;border-radius:6px}button:disabled{opacity:.45}.rec{background:#dc2626}</style></head><body>
 <div id="top"><input id="w" placeholder="Worker URL"><input id="k" type="password" placeholder="PACK_API_KEY (เว้นว่างได้)"><input id="f" placeholder="Firebase path (เว้นว่างได้) เช่น https://xxx.firebasedatabase.app/pack/โทเค็น"><button onclick="save()">จำ</button></div>
 <div id="bar"></div>
+<div id="pr" style="margin-bottom:10px;font-size:14px;font-weight:600;min-height:0"></div>
 <div id="p"></div>
 <script>
 const $=i=>document.getElementById(i),L=localStorage,sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -14,6 +15,9 @@ const FB=()=>$('f').value.trim().replace(/\/+$/,'');
 const base=()=>$('w').value.trim().replace(/\/+$/,'');
 // โต๊ะที่คอมเครื่องนี้ดูแล: เปิดด้วย ?stations=A,B  (ไม่ใส่ = A)
 const ST=(new URLSearchParams(location.search).get('stations')||'A').toUpperCase().split(',').map(s=>s.trim()).filter(Boolean);
+// เครื่องปริ้น AWB ต่อกับคอมเครื่องนี้: เปิดด้วย &print=1 (พิมพ์ให้โต๊ะที่คอมนี้ดูแล) หรือ &print=A,B,C (ระบุโต๊ะที่ให้พิมพ์ที่เครื่องนี้) · ไม่ใส่ = ไม่พิมพ์
+const _pr=(new URLSearchParams(location.search).get('print')||'').toUpperCase().split(',').map(s=>s.trim()).filter(Boolean);
+const PR=_pr[0]==='1'?ST.slice():_pr.filter(x=>x!=='0'),PS=[...new Set([...ST,...PR])];   // PS = โต๊ะที่ต้องฟังคำสั่ง
 const MAXMIN=15, HB_SEC=300, POLL_MS=2000;   // อัดนานสุดกี่นาทีถ้าลืมสั่งหยุด · ส่งสัญญาณออนไลน์ทุกกี่วินาที · ถามคำสั่งทุกกี่ ms
 const P={};
 const api=async body=>{   // เรียก Apps Script ผ่าน Worker (Worker เติม key ให้ ถ้าช่อง key ว่าง)
@@ -117,10 +121,40 @@ async function done(p,j){
   drain();
 }
 
+/* ---------- พิมพ์ใบ AWB: ดึงภาพใบจาก Drive (ผ่าน Worker) → พิมพ์ 100x150 มม. ทีละใบ · พิมพ์ซ้ำออเดอร์เดิมเองไม่ได้ (ปุ่ม "พิมพ์ใบอีกครั้ง" ในแท็บแพ็คสั่ง force) ---------- */
+let pq=Promise.resolve(),prN=0,prMsg='';
+const PD=()=>{try{return JSON.parse(L.printed||'{}')}catch(e){return{}}};
+function printQ(it){pq=pq.then(()=>printOne(it)).catch(()=>{})}
+async function printOne(it){
+  const sf=String(it.sf||'').toUpperCase();if(!/^SF\d{10,16}$/.test(sf))return;
+  const d=PD(),now=Date.now();Object.keys(d).forEach(k=>{if(now-d[k]>86400000)delete d[k]});
+  if(d[sf]&&!it.force){prMsg='ข้ามพิมพ์ซ้ำ '+sf+' (พิมพ์ไปแล้ว)';pbar();return}
+  try{
+    const r=await api({action:'awbGet',sf}),img=await imgLoad('data:image/png;base64,'+r.png);
+    await framePrint(img);
+    d[sf]=now;L.printed=JSON.stringify(d);prN++;prMsg='พิมพ์ '+sf+' แล้ว · ออเดอร์ '+(it.order||'-')+' · '+new Date().toLocaleTimeString('th-TH');
+  }catch(e){prMsg='พิมพ์ '+sf+' ไม่สำเร็จ: '+e.message+' (ใช้ปุ่มพิมพ์ใบอีกครั้งในแท็บแพ็คได้)';pbar(1);return}
+  pbar();
+}
+const imgLoad=src=>new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=()=>no(new Error('ภาพใบเสีย'));i.src=src});
+function framePrint(img){   // พิมพ์ผ่าน iframe ที่ซ่อน · ตั้ง Chrome ให้ --kiosk-printing จะพิมพ์เข้าเครื่องปริ้นเริ่มต้นเงียบๆ ไม่เด้งหน้าต่างถาม
+  return new Promise(res=>{
+    const f=document.createElement('iframe');f.style.cssText='position:fixed;left:-9999px;top:0;width:100mm;height:150mm;border:0';
+    f.onload=()=>{
+      try{f.contentWindow.focus();f.contentWindow.print()}catch(e){}   // print() รอจนหน้าต่างพิมพ์ปิด (ถ้ามี) แล้วค่อยเลยบรรทัดนี้
+      setTimeout(()=>{f.remove();res()},1500);
+    };
+    f.srcdoc='<!doctype html><meta charset=utf-8><style>@page{size:100mm 150mm;margin:0}html,body{margin:0;padding:0}img{display:block;width:100mm;height:150mm}</style><img src="'+img.src+'">';
+    document.body.appendChild(f);
+  });
+}
+function pbar(bad){const e=$('pr');if(!e)return;e.className=bad?'bad':'good';e.textContent=PR.length?('🖨 ใบ AWB (โต๊ะ '+PR.join(',')+') · พิมพ์แล้ว '+prN+' ใบ'+(prMsg?' · '+prMsg:'')):''}
+
 /* ---------- คำสั่งจากแท็บแพ็ค: มา 2 ทาง (Firebase เร็ว · Cloudflare KV สำรอง) ใครถึงก่อนทำก่อน ตัวซ้ำข้ามด้วย id ---------- */
 const seen=new Set();
 function act(it){
   const k=it.id||(it.station+':'+it.ts);if(seen.has(k))return;seen.add(k);if(seen.size>500)seen.delete(seen.values().next().value);
+  if(it.cmd=='print'){if(PR.includes(it.station))printQ(it);return}
   const p=P[it.station];if(!p)return;
   if(it.kind=='scan'){if(!p.on)p.o.value=it.order;return}
   if(it.cmd=='start'){if(p.on){p.packer='';stop(p)}p.o.value=it.order||p.o.value;p.packer='';start(p)}
@@ -132,7 +166,7 @@ function act(it){
 let since=-1;
 async function poll(){   // ทางสำรอง: Cloudflare KV (ช้ากว่า แต่เป็นของเดิมที่ใช้ได้)
   try{
-    const j=await(await fetch(`${base()}/scan-poll?stations=${ST.join(',')}&since=${since<0?0:since}`)).json();
+    const j=await(await fetch(`${base()}/scan-poll?stations=${PS.join(',')}&since=${since<0?0:since}`)).json();
     if(!j.ok)return;
     const first=since<0;since=Math.max(since,j.max||0);
     for(const it of j.items.sort((a,b)=>a.ts-b.ts)){if(first){seen.add(it.id||(it.station+':'+it.ts))}else act(it)}   // รอบแรกหลังเปิดหน้า: ของเก่าที่ค้างในคิว ไม่ทำตาม
@@ -178,7 +212,7 @@ async function init(){
     const sv=L['cam'+s];p.sel.value=cams.some(c=>c.deviceId==sv)?sv:(cams[p.i]||cams[0]||{}).deviceId||'';   // ไม่เคยเลือก: โต๊ะที่ i ใช้กล้องตัวที่ i
     await cam(p);
     if(!p.stream)retryCam(p);}
-  setInterval(poll,POLL_MS);fbStart();ping();setInterval(ping,(FB()?30:HB_SEC)*1000);
+  pbar();setInterval(poll,POLL_MS);fbStart();ping();setInterval(ping,(FB()?30:HB_SEC)*1000);
   drain();setInterval(drain,60000);   // คลิปที่ค้างจากรอบก่อน/ส่งไม่ผ่าน → ส่งต่อ
 }
 window.addEventListener('beforeunload',e=>{if(Object.values(P).some(p=>p.on)){e.preventDefault();e.returnValue=''}});
