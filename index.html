@@ -18,7 +18,7 @@ const ST=(new URLSearchParams(location.search).get('stations')||'A').toUpperCase
 // เครื่องปริ้น AWB ต่อกับคอมเครื่องนี้: เปิดด้วย &print=1 (พิมพ์ให้โต๊ะที่คอมนี้ดูแล) หรือ &print=A,B,C (ระบุโต๊ะที่ให้พิมพ์ที่เครื่องนี้) · ไม่ใส่ = ไม่พิมพ์
 const _pr=(new URLSearchParams(location.search).get('print')||'').toUpperCase().split(',').map(s=>s.trim()).filter(Boolean);
 const PR=_pr[0]==='1'?ST.slice():_pr.filter(x=>x!=='0'),PS=[...new Set([...ST,...PR])];   // PS = โต๊ะที่ต้องฟังคำสั่ง
-const MAXMIN=15, HB_SEC=300, POLL_MS=2000;   // อัดนานสุดกี่นาทีถ้าลืมสั่งหยุด · ส่งสัญญาณออนไลน์ทุกกี่วินาที · ถามคำสั่งทุกกี่ ms
+const MAXMIN=30, HB_SEC=300, POLL_MS=2000;   // อัดนานสุดกี่นาทีถ้าลืมสั่งหยุด · ส่งสัญญาณออนไลน์ทุกกี่วินาที · ถามคำสั่งทุกกี่ ms
 const P={};
 const api=async body=>{   // เรียก Apps Script ผ่าน Worker (Worker เติม key ให้ ถ้าช่อง key ว่าง)
   const r=await fetch(base(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({...body,key:$('k').value.trim()})});
